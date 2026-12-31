@@ -2565,6 +2565,34 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function logExtensionOriginPolicy() {
+  if (ALLOWED_EXTENSION_ORIGINS.length > 0) {
+    console.log(`Allowed extension origin(s) pinned to: ${ALLOWED_EXTENSION_ORIGINS.join(", ")}`);
+    return;
+  }
+  if (ALLOWED_EXTENSION_ID) {
+    if (ALLOW_ANY_EXTENSION_ORIGIN) {
+      console.warn(
+        `WARNING: BPA_ALLOWED_EXTENSION_ID was set to "${ALLOWED_EXTENSION_ID}" but no valid extension origin entries were parsed; pinning is disabled because BPA_ALLOW_ANY_EXTENSION_ORIGIN / BPA_REQUIRE_EXTENSION_ID=0 is set, so any well-formed local Chrome or Firefox extension origin presenting the bearer token is accepted.`,
+      );
+    } else {
+      console.warn(
+        `WARNING: BPA_ALLOWED_EXTENSION_ID was set to "${ALLOWED_EXTENSION_ID}" but no valid extension origin entries were parsed, so every browser extension origin is rejected. Use comma-separated 32-char Chrome IDs, Firefox moz-extension UUID hosts, or explicit chrome-extension://... / moz-extension://... origins.`,
+      );
+    }
+    return;
+  }
+  if (ALLOW_ANY_EXTENSION_ORIGIN) {
+    console.warn(
+      `WARNING: origin pinning is disabled (BPA_ALLOW_ANY_EXTENSION_ORIGIN / BPA_REQUIRE_EXTENSION_ID=0); any well-formed local Chrome or Firefox extension origin presenting the bearer token is accepted. Pin your extension origin(s) with BPA_ALLOWED_EXTENSION_ID=<32-char-chrome-id>,<firefox-uuid-host>.`,
+    );
+    return;
+  }
+  console.warn(
+    `WARNING: BPA_ALLOWED_EXTENSION_ID is not set, so every browser extension origin is rejected. Set BPA_ALLOWED_EXTENSION_ID=<32-char-chrome-id>,<firefox-uuid-host> (or explicit full origins) to authorize your installed copy, or set BPA_ALLOW_ANY_EXTENSION_ORIGIN=1 (or BPA_REQUIRE_EXTENSION_ID=0) to accept any well-formed local Chrome or Firefox extension origin.`,
+  );
+}
+
 server.listen(PORT, HOST, () => {
   console.log(`Browse Plus Agent Bridge listening on http://${HOST}:${PORT}`);
   if (BRIDGE_AUTH.file) {
@@ -2573,17 +2601,7 @@ server.listen(PORT, HOST, () => {
   } else {
     console.log(`Bridge auth token: loaded from BPA_BRIDGE_TOKEN`);
   }
-  if (ALLOWED_EXTENSION_ORIGINS.length > 0) {
-    console.log(`Allowed extension origin(s) pinned to: ${ALLOWED_EXTENSION_ORIGINS.join(", ")}`);
-  } else if (ALLOW_ANY_EXTENSION_ORIGIN) {
-    console.warn(
-      `WARNING: BPA_ALLOWED_EXTENSION_ID is not set and origin pinning is disabled (BPA_ALLOW_ANY_EXTENSION_ORIGIN / BPA_REQUIRE_EXTENSION_ID=0); any local Chrome or Firefox extension origin presenting the bearer token is accepted. Pin your extension origin(s) with BPA_ALLOWED_EXTENSION_ID=<32-char-chrome-id>,<firefox-uuid-host>.`,
-    );
-  } else {
-    console.warn(
-      `WARNING: BPA_ALLOWED_EXTENSION_ID is not set, so every browser extension origin is rejected. Set BPA_ALLOWED_EXTENSION_ID=<32-char-chrome-id>,<firefox-uuid-host> (or explicit full origins) to authorize your installed copy, or set BPA_ALLOW_ANY_EXTENSION_ORIGIN=1 (or BPA_REQUIRE_EXTENSION_ID=0) to accept any well-formed local Chrome or Firefox extension origin.`,
-    );
-  }
+  logExtensionOriginPolicy();
   console.log(
     `Endpoints: GET /api/discover, GET /api/ardia/status, POST /api/ardia/tabs/activate, POST /api/ardia/browser-context, POST /api/warmup, POST /api/chat, POST /api/browse/configure`,
   );

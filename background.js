@@ -717,6 +717,13 @@ function isTrustedFirefoxEmbedPortSender(sender) {
   );
 }
 
+/** Firefox uses the sidebar iframe sender shape check; Chromium uses origin. */
+function isTrustedEmbedSender(sender) {
+  return isFirefoxExtensionRuntime(chrome.runtime)
+    ? isTrustedFirefoxEmbedPortSender(sender)
+    : isTrustedEmbedContentSender(sender);
+}
+
 /**
  * Validate an embed-content port. Firefox sidebar iframes prove trust by sender
  * shape and get an explicit EMBED_TRUST_OK before content.js activates.
@@ -1367,7 +1374,7 @@ chrome.runtime.onStartup.addListener(() => {
  */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // Allow the embed content script to read ONLY the active tab context (no privileged actions).
-  if (message?.type === "GET_ACTIVE_TAB" && isTrustedEmbedContentSender(sender)) {
+  if (message?.type === "GET_ACTIVE_TAB" && isTrustedEmbedSender(sender)) {
     (async () => {
       const tab = await resolveActiveTab();
       if (isInjectable(tab)) {

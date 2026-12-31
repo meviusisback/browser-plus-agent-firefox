@@ -1101,6 +1101,7 @@ describe("round-1 provider wiring and bridge calls", () => {
       wrapUntrustedPageSnapshot: (text) => String(text),
       getBoundSessionId: () => "",
       getAgentProfile: () => "",
+      isFirefoxExtensionRuntime,
       resolveEffectiveBrowserControlProvider,
       shouldIncludeOpenCodeMcpHint,
       buildPromptWithProviderInstruction,
@@ -1604,6 +1605,8 @@ describe("Ardia UI visibility outside vs inside Ardia", () => {
       ], {
         ui,
         state,
+        chrome: { runtime: {} },
+        isFirefoxExtensionRuntime,
         resolveEffectiveBrowserControlProvider,
         shouldShowBrowseChip,
         getEffectiveActiveAgentId: () => "opencode",

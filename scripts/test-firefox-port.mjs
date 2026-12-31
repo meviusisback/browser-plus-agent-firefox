@@ -751,7 +751,7 @@ describe("discovery-helpers Firefox bridge parsing", () => {
 // ---------------------------------------------------------------------------
 
 describe("sidepanel.js Firefox awareness", () => {
-  function renderPill(browseStatus, statePatch = {}) {
+  function renderPill(browseStatus, statePatch = {}, runtimePrefix = MOZ_PREFIX) {
     const ui = { browsePill: makeEl({ hidden: true }) };
     const state = {
       settings: { browserControlProvider: "auto" },
@@ -763,12 +763,21 @@ describe("sidepanel.js Firefox awareness", () => {
       browseStatus,
       ...statePatch,
     };
+    const chrome = {
+      runtime: {
+        id: runtimePrefix === MOZ_PREFIX ? GECKO_ID : CHROME_ID,
+        getURL: () => runtimePrefix,
+        sendMessage: async () => ({ ok: true }),
+      },
+    };
     const { renderBrowsePill } = loadFunctions(
       SIDEPANEL,
       ["getCurrentEffectiveBrowserProvider", "renderBrowsePill"],
       {
         ui,
         state,
+        chrome,
+        isFirefoxExtensionRuntime,
         resolveEffectiveBrowserControlProvider,
         shouldShowBrowseChip,
         getEffectiveActiveAgentId: () => "opencode",
@@ -838,7 +847,7 @@ describe("sidepanel.js Firefox awareness", () => {
     }
   });
 
-  it("MCP prompt hint targets firefoxBrowser.id on multi-browser relays", async () => {
+  async function buildPromptForRuntime(runtimePrefix) {
     const state = {
       settings: { ...DEFAULTS, conciseMode: false },
       insideArdia: false,
@@ -863,27 +872,138 @@ describe("sidepanel.js Firefox awareness", () => {
       wrapUntrustedPageSnapshot: (text) => String(text),
       getBoundSessionId: () => "",
       getAgentProfile: () => "",
+      isFirefoxExtensionRuntime,
       resolveEffectiveBrowserControlProvider,
       shouldIncludeOpenCodeMcpHint,
       buildPromptWithProviderInstruction,
-      chrome: { runtime: { sendMessage: async () => ({ ok: true }) } },
+      chrome: {
+        runtime: {
+          id: runtimePrefix === MOZ_PREFIX ? GECKO_ID : CHROME_ID,
+          getURL: () => runtimePrefix,
+          sendMessage: async () => ({ ok: true }),
+        },
+      },
     };
     const { buildOptimizedPrompt } = loadFunctions(
       SIDEPANEL,
       ["getCurrentEffectiveBrowserProvider", "buildOptimizedPrompt"],
       scope,
     );
-    const outbound = await buildOptimizedPrompt("Summarize this page", "opencode", {
+    return buildOptimizedPrompt("Summarize this page", "opencode", {
       attachTab: false,
       includeProfile: false,
       skipPageSnapshot: true,
     });
-    const hint = outbound.split("\n").find((line) => line.startsWith("[Browser:"));
-    assert.ok(hint, "browser hint must be present");
-    assert.match(hint, /\[Browser: Use the "browse" MCP tools/);
-    assert.ok(hint.includes('browser: "firefox-1"'), "hint must target firefoxBrowser.id");
-    assert.match(hint, /Firefox/);
-    assert.doesNotMatch(hint, /lent tab/, "Firefox hint must not use Chromium add-on lending wording");
+  }
+
+  it("MCP prompt hint targets firefoxBrowser.id on Firefox runtime only", async () => {
+    const firefoxOutbound = await buildPromptForRuntime(MOZ_PREFIX);
+    const firefoxHint = firefoxOutbound.split("\n").find((line) => line.startsWith("[Browser:"));
+    assert.ok(firefoxHint, "browser hint must be present");
+    assert.match(firefoxHint, /\[Browser: Use the "browse" MCP tools/);
+    assert.ok(firefoxHint.includes('browser: "firefox-1"'), "hint must target firefoxBrowser.id");
+    assert.match(firefoxHint, /Firefox/);
+    assert.doesNotMatch(firefoxHint, /lent tab/, "Firefox hint must not use Chromium add-on lending wording");
+
+    const chromeOutbound = await buildPromptForRuntime(CHROME_PREFIX);
+    const chromeHint = chromeOutbound.split("\n").find((line) => line.startsWith("[Browser:"));
+    assert.ok(chromeHint, "browser hint must be present");
+    assert.match(chromeHint, /lent tab/);
+    assert.doesNotMatch(chromeHint, /on Firefox/i, "Chromium runtime must never be told to operate Firefox");
+    assert.ok(!chromeHint.includes('browser: "firefox-1"'), "Chromium runtime must not target the Firefox browser id");
+  });
+
+  it("Chromium runtime Browse pill does not use Firefox-specific messaging", () => {
+    const chromeOnly = renderPill(
+      {
+        installed: true,
+        extensionConnected: true,
+        firefoxConnected: true,
+        firefoxTransport: "webext",
+        firefoxBrowser: { id: "firefox-webext", name: "Firefox", connected: true },
+        tabs: [{ id: 1, url: "https://docs.example.test/a", lent: true }],
+      },
+      {},
+      CHROME_PREFIX,
+    );
+    assert.equal(chromeOnly.classList.contains("is-ok"), true);
+    assert.doesNotMatch(chromeOnly.dataset.tooltip, /Firefox|add-on/i);
+
+    const noChromeExtension = renderPill(
+      {
+        installed: true,
+        extensionConnected: false,
+        firefoxConnected: true,
+        firefoxTransport: "webext",
+        firefoxBrowser: { id: "firefox-webext", name: "Firefox", connected: true },
+        tabs: [],
+      },
+      {},
+      CHROME_PREFIX,
+    );
+    assert.equal(noChromeExtension.classList.contains("is-err"), true);
+    assert.doesNotMatch(noChromeExtension.dataset.tooltip, /Firefox|browse firefox|add-on/i);
+  });
+
+  it("options Browse Health pairs Firefox-only relays on Firefox runtime only", () => {
+    function renderHealth(browse, runtimePrefix = MOZ_PREFIX) {
+      const ui = {
+        chkCliBadge: makeEl(),
+        chkCliDetail: makeEl(),
+        chkRelayBadge: makeEl(),
+        chkRelayDetail: makeEl(),
+        chkExtBadge: makeEl(),
+        chkExtDetail: makeEl(),
+        chkFirefoxBadge: makeEl(),
+        chkFirefoxDetail: makeEl(),
+        chkAgentsBadge: makeEl(),
+        chkAgentsDetail: makeEl(),
+        configureBrowseBtn: makeEl(),
+        browseGuide: { open: false },
+      };
+      const { renderBrowseHealth } = loadFunctions(OPTIONS, ["renderBrowseHealth"], {
+        ui,
+        chrome: {
+          runtime: {
+            id: runtimePrefix === MOZ_PREFIX ? GECKO_ID : CHROME_ID,
+            getURL: () => runtimePrefix,
+          },
+        },
+        isFirefoxExtensionRuntime,
+        setTile: (badgeEl, detailEl, kind, badgeText, detailText) => {
+          badgeEl.className = `badge${kind ? ` badge-${kind}` : ""}`;
+          badgeEl.textContent = badgeText;
+          detailEl.textContent = detailText;
+        },
+      });
+      renderBrowseHealth(browse, true);
+      return ui;
+    }
+
+    const healthyFirefoxOnly = {
+      installed: true,
+      version: "1.2.3",
+      executable: "/usr/local/bin/browse",
+      relayRunning: true,
+      relayEndpoint: "http://127.0.0.1:19988",
+      extensionConnected: false,
+      firefoxConnected: true,
+      firefoxTransport: "webext",
+      firefoxBrowser: { id: "firefox-webext", name: "Firefox", connected: true },
+      browsers: [{ id: "firefox-webext", name: "Firefox", connected: true }],
+      configuredAgents: [{ id: "opencode", name: "OpenCode" }],
+    };
+
+    const firefoxUi = renderHealth(healthyFirefoxOnly, MOZ_PREFIX);
+    assert.equal(firefoxUi.chkExtBadge.className, "badge badge-ok");
+    assert.equal(firefoxUi.chkExtBadge.textContent, "Connected");
+    assert.equal(firefoxUi.chkFirefoxBadge.className, "badge badge-ok");
+    assert.equal(firefoxUi.browseGuide.open, false, "healthy Firefox-only relay collapses the guide");
+
+    const chromiumUi = renderHealth(healthyFirefoxOnly, CHROME_PREFIX);
+    assert.equal(chromiumUi.chkExtBadge.className, "badge badge-warn");
+    assert.equal(chromiumUi.chkExtBadge.textContent, "Not paired");
+    assert.equal(chromiumUi.browseGuide.open, true, "Chromium must not claim Firefox pairing");
   });
 
   it("Ardia detection short-circuits to false on moz-extension: with zero bridge POSTs", async () => {
@@ -924,6 +1044,103 @@ describe("sidepanel.js Firefox awareness", () => {
       if (previousChrome === undefined) delete globalThis.chrome;
       else globalThis.chrome = previousChrome;
     }
+  });
+
+  // F6/F7 diagnostics and GET_ACTIVE_TAB trust symmetry
+  it("bridge startup log distinguishes unset vs invalid BPA_ALLOWED_EXTENSION_ID entries", () => {
+    const runLog = (vars) => {
+      const logs = [];
+      const warns = [];
+      const { logExtensionOriginPolicy } = loadFunctions(SERVER, ["logExtensionOriginPolicy"], {
+        ...vars,
+        console: { log: (msg) => logs.push(String(msg)), warn: (msg) => warns.push(String(msg)) },
+      });
+      logExtensionOriginPolicy();
+      return { logs, warns };
+    };
+
+    const pinned = runLog({
+      ALLOWED_EXTENSION_ORIGINS: [`moz-extension://${UUID}`],
+      ALLOWED_EXTENSION_ID: UUID,
+      ALLOW_ANY_EXTENSION_ORIGIN: false,
+    });
+    assert.match(pinned.logs.join("\n"), /pinned to: moz-extension:\/\//);
+    assert.equal(pinned.warns.length, 0);
+
+    const invalidOnly = runLog({
+      ALLOWED_EXTENSION_ORIGINS: [],
+      ALLOWED_EXTENSION_ID: "not-valid,junk",
+      ALLOW_ANY_EXTENSION_ORIGIN: false,
+    });
+    assert.equal(invalidOnly.logs.length, 0);
+    assert.match(invalidOnly.warns.join("\n"), /no valid extension origin entries were parsed/i);
+    assert.match(invalidOnly.warns.join("\n"), /every browser extension origin is rejected/i);
+    assert.doesNotMatch(invalidOnly.warns.join("\n"), /BPA_ALLOWED_EXTENSION_ID is not set/i);
+
+    const invalidWithOptOut = runLog({
+      ALLOWED_EXTENSION_ORIGINS: [],
+      ALLOWED_EXTENSION_ID: "junk",
+      ALLOW_ANY_EXTENSION_ORIGIN: true,
+    });
+    assert.match(invalidWithOptOut.warns.join("\n"), /no valid extension origin entries were parsed/i);
+    assert.match(invalidWithOptOut.warns.join("\n"), /pinning is disabled/i);
+
+    const unset = runLog({
+      ALLOWED_EXTENSION_ORIGINS: [],
+      ALLOWED_EXTENSION_ID: "",
+      ALLOW_ANY_EXTENSION_ORIGIN: false,
+    });
+    assert.match(unset.warns.join("\n"), /BPA_ALLOWED_EXTENSION_ID is not set/i);
+    assert.match(unset.warns.join("\n"), /every browser extension origin is rejected/i);
+
+    const optOut = runLog({
+      ALLOWED_EXTENSION_ORIGINS: [],
+      ALLOWED_EXTENSION_ID: "",
+      ALLOW_ANY_EXTENSION_ORIGIN: true,
+    });
+    assert.match(optOut.warns.join("\n"), /pinning is disabled/i);
+  });
+
+  it("GET_ACTIVE_TAB embed branch enforces the Firefox sender shape on moz-extension: runtime", () => {
+    assert.match(BACKGROUND, /message\?\.type === "GET_ACTIVE_TAB" && isTrustedEmbedSender\(sender\)/);
+    const makeSender = (overrides = {}) => ({
+      id: GECKO_ID,
+      frameId: 1,
+      origin: T3_ORIGIN,
+      url: `${T3_ORIGIN}/chat/1`,
+      ...overrides,
+    });
+    const loadTrust = (runtimePrefix) => {
+      const chrome = {
+        runtime: {
+          id: runtimePrefix === MOZ_PREFIX ? GECKO_ID : CHROME_ID,
+          getURL: (p = "") => `${runtimePrefix}${p}`,
+        },
+      };
+      const { isTrustedEmbedSender } = loadFunctions(
+        BACKGROUND,
+        ["configuredT3Origin", "isTrustedEmbedContentSender", "isTrustedFirefoxEmbedPortSender", "isTrustedEmbedSender"],
+        { chrome, settings: { mode: "embed", t3Url: T3_ORIGIN }, DEFAULTS, isFirefoxExtensionRuntime },
+      );
+      return isTrustedEmbedSender;
+    };
+
+    const firefoxTrusted = loadTrust(MOZ_PREFIX);
+    assert.equal(firefoxTrusted(makeSender()), true, "sidebar iframe sender accepted");
+    assert.equal(firefoxTrusted(makeSender({ tab: { id: 5 } })), false, "webpage tab sender rejected");
+    assert.equal(firefoxTrusted(makeSender({ frameId: 0 })), false, "top frame rejected");
+    assert.equal(firefoxTrusted(makeSender({ origin: "https://evil.example", url: "https://evil.example/" })), false);
+
+    const chromeTrusted = loadTrust(CHROME_PREFIX);
+    const chromeSender = {
+      id: CHROME_ID,
+      origin: T3_ORIGIN,
+      url: `${T3_ORIGIN}/chat/1`,
+      tab: { id: 5 },
+      frameId: 1,
+    };
+    assert.equal(chromeTrusted(chromeSender), true, "Chromium origin check still accepts content script sender");
+    assert.equal(chromeTrusted({ ...chromeSender, origin: "https://evil.example" }), false);
   });
 
   it("Firefox host_permissions grant banner requests loopback origins synchronously and re-probes", async () => {
@@ -996,5 +1213,8 @@ describe("sidepanel.js Firefox awareness", () => {
     assert.ok(docs.includes("about:addons"));
     assert.ok(docs.includes(".xpi"));
     assert.ok(docs.includes("moz-extension://"));
+    assert.match(readSource("README.md"), /targets Firefox/i);
+    assert.match(readSource("README.md"), /meviusisback\/browser-plus-agent/);
+    assert.match(readSource("opencode/SKILL.md"), /required by default/i);
   });
 });

@@ -25,6 +25,7 @@ import {
   DEFAULTS,
   formatTag,
   formatUserProfile,
+  isFirefoxExtensionRuntime,
   isPlaintextRemoteUrl,
   normalizeOllamaNumCtx,
   normalizeT3Url,
@@ -459,6 +460,7 @@ describe("bounded per-turn history and context", () => {
       buildPromptWithProviderInstruction,
       getBoundSessionId: () => "",
       getAgentProfile: () => "",
+      isFirefoxExtensionRuntime,
       chrome: { runtime: { sendMessage: async () => ({ ok: true, formatted: pageText }) } },
     });
 

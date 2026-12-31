@@ -2638,9 +2638,10 @@ function renderBrowsePill() {
     return;
   }
 
-  const hasFirefoxStatus = Boolean(browse && Object.prototype.hasOwnProperty.call(browse, "firefoxConnected"));
-  const firefoxConnected = Boolean(browse?.firefoxConnected);
-  const firefoxTransport = browse?.firefoxTransport || null;
+  const firefoxRuntime = isFirefoxExtensionRuntime(chrome.runtime);
+  const hasFirefoxStatus = firefoxRuntime && Boolean(browse && Object.prototype.hasOwnProperty.call(browse, "firefoxConnected"));
+  const firefoxConnected = firefoxRuntime && Boolean(browse?.firefoxConnected);
+  const firefoxTransport = firefoxRuntime ? browse?.firefoxTransport || null : null;
 
   if (!browse?.installed || !agent?.browseConfigured) {
     ui.browsePill.textContent = "Setup";
@@ -3890,7 +3891,9 @@ async function buildOptimizedPrompt(
     );
   }
   if (usesBrowseMcp) {
-    const firefoxBrowserId = state.browseStatus?.firefoxBrowser?.id;
+    const firefoxBrowserId = isFirefoxExtensionRuntime(chrome.runtime)
+      ? state.browseStatus?.firefoxBrowser?.id
+      : null;
     if (firefoxBrowserId) {
       hints.push(
         `[Browser: Use the "browse" MCP tools on Firefox (browser: "${firefoxBrowserId}") against the user's active tab (\`execute({ tab, code })\`), never a separate headless browser or Chrome. While the Side Panel is open, \`fill\`/\`type\` do not insert characters; set text/select/checkbox fields in one \`execute\` \`page.evaluate\` call with native value setters + input/change/blur events (match <select> by value/text) and return each read-back value.]`,

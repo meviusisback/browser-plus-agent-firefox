@@ -466,6 +466,38 @@ describe("AC-2 extension origin pinning is the default", () => {
     });
   });
 
+  describe("with only invalid BPA_ALLOWED_EXTENSION_ID entries", () => {
+    let bridge;
+
+    before(async () => {
+      bridge = await startBridge({
+        env: {
+          BPA_ALLOWED_EXTENSION_ID: "not-a-valid-id,junk",
+          BPA_ALLOW_ANY_EXTENSION_ORIGIN: "",
+          BPA_REQUIRE_EXTENSION_ID: "",
+        },
+      });
+      assert.ok(bridge.up, `bridge did not start:\n${bridge.log()}`);
+    });
+
+    after(async () => {
+      await bridge.stop();
+    });
+
+    it("warns that no valid entries were parsed instead of claiming it is unset", async () => {
+      const said = await waitFor(() => /no valid extension origin entries were parsed/i.test(bridge.log()), {
+        timeoutMs: 5000,
+      });
+      assert.ok(said, `invalid-entry startup warning missing:\n${bridge.log()}`);
+      assert.doesNotMatch(bridge.log(), /BPA_ALLOWED_EXTENSION_ID is not set/i);
+    });
+
+    it("fails closed and still rejects extension origins", async () => {
+      const res = await discover(bridge, `chrome-extension://${EXTENSION_ID}`);
+      assert.equal(res.status, 403);
+    });
+  });
+
   describe("with a pinned extension ID", () => {
     let bridge;
 

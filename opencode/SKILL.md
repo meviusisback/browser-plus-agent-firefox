@@ -48,7 +48,7 @@ Action: navigate `opencode-browse` to `https://opencode.ai/docs` (on a Firefox r
    - `browse install -y --no-open --no-wait`
    - `browse firefox --webext` (primary, add-on based; no browser restart or remote debugging port)
 3. Extension-free fallback: `browse firefox` (WebDriver BiDi; reported as transport `bidi`).
-4. To inspect status: the sidebar Browse pill and Settings → Browse Health Check show Firefox as WebExtension, BiDi, or Disconnected. The extension origin is `moz-extension://<uuid>` (never the `gecko.id`); pin it with comma-separated `BPA_ALLOWED_EXTENSION_ID` entries when needed.
+4. To inspect status: the sidebar Browse pill and Settings → Browse Health Check show Firefox as WebExtension, BiDi, or Disconnected. The extension origin is `moz-extension://<uuid>` (never the `gecko.id`). Pinning `BPA_ALLOWED_EXTENSION_ID` to that UUID host is required by default (comma-separated Chrome/Firefox entries or full origins are also accepted); without a valid pin the bridge rejects every extension origin unless you explicitly opt out with `BPA_ALLOW_ANY_EXTENSION_ORIGIN=1` (or `BPA_REQUIRE_EXTENSION_ID=0`).
 
 ## Native Ardia CLI provider (inside Ardia only; Auto default)
 

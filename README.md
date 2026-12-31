@@ -99,8 +99,7 @@ restarts and reaches both the Native Chat UI and the Embedded Web UI iframe.
 
 ## Requirements
 
-- **Firefox 128+** (Manifest V3 `sidebar_action`; Gecko event page background).
-- Chromium (`chrome-extension://`) remains supported for the same codebase; Chrome/Vivaldi needs Chromium 116+ and is not the primary target.
+- **Firefox 128+** only. This repository targets Firefox: the manifest is Firefox MV3 with `sidebar_action`, `background.scripts`, and a Gecko extension ID. For Chromium/Vivaldi, use upstream [`meviusisback/browser-plus-agent`](https://github.com/meviusisback/browser-plus-agent), which ships the Chromium manifest.
 - **Node.js 18+** only for the local bridge (`npm run bridge`), packaging
   (`npm run package`), and the check/test scripts. Nothing is required to load the
   extension.
@@ -659,7 +658,7 @@ are git-ignored.
 
 | Permission | Why |
 | --- | --- |
-| `sidebar_action` (manifest, no permission) | Host the Native Chat and Embedded Web UI inside Firefox's sidebar (`browser.sidebarAction.toggle/open`). Chromium fallback uses `sidePanel` at runtime. |
+| `sidebar_action` (manifest, no permission) | Host the Native Chat and Embedded Web UI inside Firefox's sidebar (`browser.sidebarAction.toggle/open`). This Firefox build targets Firefox 128+; Chromium's `sidePanel` manifest/permission lives in upstream `meviusisback/browser-plus-agent`. |
 | `tabs` / `activeTab` | Read the active tab's title and URL, focus agent-opened tabs, inspect the active tab when opted in, and navigate tabs when confirmed by the user. |
 | `storage` | Store preferences (`chrome.storage.sync`), secrets/profile (`chrome.storage.local`; Chromium pins `TRUSTED_CONTEXTS`, Gecko relies on zero static `content_scripts` + per-origin embed registration because `setAccessLevel` is Chromium-only), and ephemeral chat/run state (`chrome.storage.session`). |
 | `alarms` | Fallback timer to restore T3 embed session cookies and periodically purge expired 24-hour chat history. |

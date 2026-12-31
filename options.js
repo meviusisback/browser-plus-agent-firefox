@@ -1540,11 +1540,12 @@ function renderBrowseHealth(browse, hasBridge) {
 
   const cliOk = Boolean(browse?.installed);
   const relayOk = Boolean(browse?.relayRunning);
-  const extOk = Boolean(browse?.extensionConnected);
-  const hasFirefoxStatus = Boolean(browse && Object.prototype.hasOwnProperty.call(browse, "firefoxConnected"));
-  const firefoxConnected = Boolean(browse?.firefoxConnected);
-  const firefoxTransport = browse?.firefoxTransport || null;
-  const firefoxBrowser = browse?.firefoxBrowser || null;
+  const firefoxRuntime = isFirefoxExtensionRuntime(chrome.runtime);
+  const hasFirefoxStatus = firefoxRuntime && Boolean(browse && Object.prototype.hasOwnProperty.call(browse, "firefoxConnected"));
+  const firefoxConnected = firefoxRuntime && Boolean(browse?.firefoxConnected);
+  const extOk = Boolean(browse?.extensionConnected || firefoxConnected);
+  const firefoxTransport = firefoxRuntime ? browse?.firefoxTransport || null : null;
+  const firefoxBrowser = firefoxRuntime ? browse?.firefoxBrowser || null : null;
   const configured = browse?.configuredAgents || [];
 
   setTile(
