@@ -875,6 +875,7 @@ describe("non-blocking panel discovery", () => {
       AGENT_CATALOG,
       DEFAULTS,
       chrome: { runtime: { id: "extension-id" } },
+      getExtensionBridgeId: () => "extension-id",
       FAST_BACKEND_PROBE_TIMEOUT_MS: readConstant(SIDEPANEL, "FAST_BACKEND_PROBE_TIMEOUT_MS"),
       FULL_DISCOVERY_TIMEOUT_MS: readConstant(SIDEPANEL, "FULL_DISCOVERY_TIMEOUT_MS"),
       setStatusDot: () => {},

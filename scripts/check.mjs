@@ -61,14 +61,46 @@ for (const file of HTML_FILES) {
 // --- Manifest files --------------------------------------------------------
 const manifest = JSON.parse(readFileSync(join(ROOT, "manifest.json"), "utf8"));
 const manifestRefs = [
-  manifest.background?.service_worker,
-  manifest.side_panel?.default_path,
+  ...(Array.isArray(manifest.background?.scripts) ? manifest.background.scripts : []),
+  manifest.sidebar_action?.default_panel,
   manifest.options_ui?.page,
   ...(manifest.content_scripts ?? []).flatMap((entry) => entry.js ?? []),
   ...(manifest.declarative_net_request?.rule_resources ?? []).map((entry) => entry.path),
   ...Object.values(manifest.icons ?? {}),
   ...Object.values(manifest.action?.default_icon ?? {}),
+  ...Object.values(manifest.sidebar_action?.default_icon ?? {}),
 ].filter(Boolean);
+
+// --- Firefox MV3 manifest invariants ---------------------------------------
+const manifestErrors = [];
+if (manifest.manifest_version !== 3) manifestErrors.push("manifest_version must be 3");
+if (manifest.browser_specific_settings?.gecko?.id !== "browse-plus-agent@meviusisback.github.io") {
+  manifestErrors.push("browser_specific_settings.gecko.id must be browse-plus-agent@meviusisback.github.io");
+}
+if (!manifest.browser_specific_settings?.gecko?.strict_min_version) {
+  manifestErrors.push("browser_specific_settings.gecko.strict_min_version is required");
+}
+if (!Array.isArray(manifest.background?.scripts) || !manifest.background.scripts.includes("background.js")) {
+  manifestErrors.push("background.scripts must include background.js");
+}
+if (manifest.background?.service_worker) manifestErrors.push("background.service_worker is Chromium-only");
+if (manifest.side_panel) manifestErrors.push("side_panel is Chromium-only; use sidebar_action");
+if (manifest.minimum_chrome_version) manifestErrors.push("minimum_chrome_version is Chromium-only");
+if (manifest.sidebar_action?.default_panel !== "sidepanel.html") {
+  manifestErrors.push("sidebar_action.default_panel must be sidepanel.html");
+}
+if ((manifest.permissions ?? []).includes("sidePanel")) manifestErrors.push("sidePanel permission is Chromium-only");
+if ((manifest.content_scripts ?? []).length > 0) {
+  manifestErrors.push("content_scripts must stay empty (dynamic per-origin embed registration only)");
+}
+if (!manifest.options_ui?.page) manifestErrors.push("options_ui.page is required");
+if (!manifest.commands?.["capture-screenshot"] || !manifest.commands?.["focus-sidebar"]) {
+  manifestErrors.push("commands capture-screenshot and focus-sidebar are required");
+}
+for (const error of manifestErrors) {
+  failures += 1;
+  console.error(`✗ Firefox MV3 manifest: ${error}`);
+}
 
 for (const ref of manifestRefs) {
   if (!existsSync(join(ROOT, ref))) {
@@ -87,8 +119,8 @@ for (const size of [16, 48, 128]) {
 // --- Verify any existing dist/*.zip matches current source tree (L2) -------
 const distDir = join(ROOT, "dist");
 if (existsSync(distDir)) {
-  const zips = readdirSync(distDir).filter((f) => f.endsWith(".zip"));
-  for (const zipName of zips) {
+  const packages = readdirSync(distDir).filter((f) => f.endsWith(".zip") || f.endsWith(".xpi"));
+  for (const zipName of packages) {
     const zipPath = join(distDir, zipName);
     try {
       const archived = readZipEntries(readFileSync(zipPath));
@@ -97,10 +129,10 @@ if (existsSync(distDir)) {
         const arcBuf = archived.get(critical);
         if (!arcBuf) {
           failures += 1;
-          console.error(`✗ dist/${zipName} is missing ${critical} (run "npm run package" or delete stale zip)`);
+          console.error(`✗ dist/${zipName} is missing ${critical} (run "npm run package" or delete stale archive)`);
         } else if (!srcBuf.equals(arcBuf)) {
           failures += 1;
-          console.error(`✗ dist/${zipName} has stale ${critical} (run "npm run package" or delete stale zip)`);
+          console.error(`✗ dist/${zipName} has stale ${critical} (run "npm run package" or delete stale archive)`);
         }
       }
       const rulesArc = archived.get("rules.json");

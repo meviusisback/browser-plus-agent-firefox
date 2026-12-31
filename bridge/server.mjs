@@ -51,6 +51,10 @@ import { createPersistentWorkerPool, makeWorkerConfigKey } from "./persistent-wo
 import { TURN_CONTEXT_LIMITS, boundTurnHistory, resolveReasoningEffort } from "../lib/latency.js";
 import { CLI_STREAM_MODES, createCliStreamParser } from "./stream-parsers.mjs";
 import {
+  isAllowedExtensionOrigin,
+  parseAllowedExtensionOrigins,
+} from "./origin-allowlist.mjs";
+import {
   boundedExecAsync,
   createArdiaDiscoverer,
   createFastBrowseDiscoverer,
@@ -65,6 +69,7 @@ const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT || process.env.BPA_BRIDGE_PORT || 4773);
 const HOME = os.homedir();
 const ALLOWED_EXTENSION_ID = String(process.env.BPA_ALLOWED_EXTENSION_ID || "").trim();
+const ALLOWED_EXTENSION_ORIGINS = parseAllowedExtensionOrigins(ALLOWED_EXTENSION_ID);
 /**
  * SECURITY (AC-2): pinning the extension ID is the default. Browser origins are only
  * accepted when the operator explicitly opts out of pinning, either with
@@ -2257,12 +2262,7 @@ async function handleChat(req, res, body) {
 
 function isAllowedOrigin(origin) {
   if (!origin) return false;
-  if (ALLOWED_EXTENSION_ID) {
-    return origin === `chrome-extension://${ALLOWED_EXTENSION_ID}`;
-  }
-  // No pinned ID: deny every browser origin unless the operator opted out.
-  if (!ALLOW_ANY_EXTENSION_ORIGIN) return false;
-  return /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
+  return isAllowedExtensionOrigin(origin, { allowedOrigins: ALLOWED_EXTENSION_ORIGINS });
 }
 
 function isAllowedHost(req) {
@@ -2451,8 +2451,18 @@ const server = http.createServer(async (req, res) => {
       // its own storage.local, which Chromium persists in the host browser's
       // profile. Derive the extension id only from the validated Origin header.
       const requestOrigin = String(req.headers.origin || "");
+      if (!requestOrigin || !isAllowedOrigin(requestOrigin)) {
+        sendJson(req, res, 403, { ok: false, error: "Forbidden origin." });
+        return;
+      }
+      // Firefox moz-extension:// hosts have no Chromium profile storage to scan
+      // and never run inside Ardia: answer cleanly instead of failing.
+      if (/^moz-extension:\/\//i.test(requestOrigin)) {
+        sendJson(req, res, 200, { ok: true, insideArdia: false });
+        return;
+      }
       const originMatch = /^chrome-extension:\/\/([a-p]{32})$/.exec(requestOrigin);
-      if (!requestOrigin || !isAllowedOrigin(requestOrigin) || !originMatch) {
+      if (!originMatch) {
         sendJson(req, res, 403, { ok: false, error: "Forbidden origin." });
         return;
       }
@@ -2560,15 +2570,15 @@ server.listen(PORT, HOST, () => {
   } else {
     console.log(`Bridge auth token: loaded from BPA_BRIDGE_TOKEN`);
   }
-  if (ALLOWED_EXTENSION_ID) {
-    console.log(`Allowed extension origin pinned to: chrome-extension://${ALLOWED_EXTENSION_ID}`);
+  if (ALLOWED_EXTENSION_ORIGINS.length > 0) {
+    console.log(`Allowed extension origin(s) pinned to: ${ALLOWED_EXTENSION_ORIGINS.join(", ")}`);
   } else if (ALLOW_ANY_EXTENSION_ORIGIN) {
     console.warn(
-      `WARNING: BPA_ALLOWED_EXTENSION_ID is not set and origin pinning is disabled (BPA_ALLOW_ANY_EXTENSION_ORIGIN / BPA_REQUIRE_EXTENSION_ID=0); any local Chrome extension origin presenting the bearer token is accepted. Pin your extension ID with BPA_ALLOWED_EXTENSION_ID=<32-char-id>.`,
+      `WARNING: BPA_ALLOWED_EXTENSION_ID is not set and origin pinning is disabled (BPA_ALLOW_ANY_EXTENSION_ORIGIN / BPA_REQUIRE_EXTENSION_ID=0); any local Chrome or Firefox extension origin presenting the bearer token is accepted. Pin your extension origin(s) with BPA_ALLOWED_EXTENSION_ID=<32-char-chrome-id>,<firefox-uuid-host>.`,
     );
   } else {
     console.warn(
-      `WARNING: BPA_ALLOWED_EXTENSION_ID is not set, so every chrome-extension:// origin is rejected. Set BPA_ALLOWED_EXTENSION_ID=<32-char-id> (from chrome://extensions) to authorize your installed copy, or set BPA_ALLOW_ANY_EXTENSION_ORIGIN=1 (or BPA_REQUIRE_EXTENSION_ID=0) to accept any local extension origin.`,
+      `WARNING: BPA_ALLOWED_EXTENSION_ID is not set, so well-formed local extension origins (chrome-extension://<32-char-id> or moz-extension://<uuid-host>) presenting the bearer token are accepted while http(s) and malformed origins are rejected. Pin your extension origin(s) with comma-separated BPA_ALLOWED_EXTENSION_ID=<32-char-chrome-id>,<firefox-uuid-host> (or explicit full origins).`,
     );
   }
   console.log(

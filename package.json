@@ -1,22 +1,23 @@
 {
-  "name": "browse-plus-agent",
+  "name": "browser-plus-agent-firefox",
   "version": "1.0.0",
-  "description": "Chrome side panel extension that pipes the active tab into T3 Code's prompt for OpenCode + opencode-browse.",
+  "description": "Firefox Manifest V3 sidebar extension that pipes the active tab into local AI agents and the OpenCode Browse Firefox bridge.",
   "private": true,
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/meviusisback/browser-plus-agent.git"
+    "url": "git+https://github.com/meviusisback/browser-plus-agent-firefox.git"
   },
-  "homepage": "https://github.com/meviusisback/browser-plus-agent#readme",
+  "homepage": "https://github.com/meviusisback/browser-plus-agent-firefox#readme",
   "bugs": {
-    "url": "https://github.com/meviusisback/browser-plus-agent/issues"
+    "url": "https://github.com/meviusisback/browser-plus-agent-firefox/issues"
   },
   "scripts": {
     "bridge": "node bridge/server.mjs",
     "icons": "node scripts/make-icons.mjs",
     "check": "node scripts/check.mjs",
     "test": "node --test scripts/test.mjs scripts/test-*.mjs",
+    "test:firefox": "node --test scripts/test-firefox-port.mjs",
     "package": "node scripts/package.mjs",
     "build": "npm run icons && npm run check && npm run package"
   },

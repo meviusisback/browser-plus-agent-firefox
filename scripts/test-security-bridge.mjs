@@ -420,10 +420,27 @@ describe("AC-2 extension origin pinning is the default", () => {
       await bridge.stop();
     });
 
-    it("rejects any chrome-extension:// origin with 403", async () => {
-      for (const id of [EXTENSION_ID, OTHER_EXTENSION_ID]) {
-        const res = await discover(bridge, `chrome-extension://${id}`);
-        assert.equal(res.status, 403, `origin chrome-extension://${id} must be rejected by default`);
+    it("accepts well-formed chrome-extension:// and moz-extension:// origins in default localhost mode", async () => {
+      const firefoxOrigin = "moz-extension://1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+      for (const origin of [`chrome-extension://${EXTENSION_ID}`, `chrome-extension://${OTHER_EXTENSION_ID}`, firefoxOrigin]) {
+        const res = await discover(bridge, origin);
+        assert.equal(res.status, 200, `origin ${origin} must be accepted without a pin`);
+        const body = await res.json();
+        assert.equal(body.ok, true);
+      }
+    });
+
+    it("rejects malformed extension origins, wildcards and web origins", async () => {
+      for (const origin of [
+        "chrome-extension://short",
+        "chrome-extension://zzzz",
+        "moz-extension://not-a-uuid",
+        "chrome-extension://*",
+        "moz-extension://*",
+        "https://evil.example",
+      ]) {
+        const res = await discover(bridge, origin);
+        assert.equal(res.status, 403, `${origin} must stay rejected`);
         const body = await res.json();
         assert.equal(body.ok, false);
         assert.match(String(body.error), /forbidden origin/i);

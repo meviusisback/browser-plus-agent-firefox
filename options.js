@@ -14,10 +14,14 @@ import {
   API_KEYS_KEY,
   BRIDGE_TOKEN_KEY,
   DEFAULTS,
+  LOCAL_BRIDGE_ORIGINS,
   PROFILE_DEFAULTS,
   USER_PROFILE_KEY,
   buildBridgeHeaders,
   formatTag,
+  getExtensionBridgeId,
+  getExtensionOrigin,
+  isFirefoxExtensionRuntime,
   isPlaintextRemoteUrl,
   normalizeOllamaNumCtx,
   normalizeT3Url,
@@ -73,6 +77,11 @@ async function ensureSecretsStorageAccess() {
   const area = chrome.storage?.local;
   const setAccessLevel = area?.setAccessLevel?.bind(area);
   if (typeof setAccessLevel !== "function") {
+    if (isFirefoxExtensionRuntime(chrome.runtime)) {
+      // Gecko has no storage.local.setAccessLevel. Firefox isolation relies on
+      // zero static content_scripts plus explicit per-origin embed registration.
+      return { ok: true, error: "" };
+    }
     return {
       ok: false,
       error:
@@ -116,13 +125,16 @@ async function writeSecretsLocal(patch) {
   return { ok: true, error: "" };
 }
 
-const EXTENSION_ID = chrome.runtime?.id || "<your-32-char-extension-id>";
+const EXTENSION_ID =
+  getExtensionBridgeId(chrome.runtime) ||
+  (isFirefoxExtensionRuntime(chrome.runtime) ? "<your-moz-extension-uuid-host>" : "<your-32-char-extension-id>");
 
 const AGENT_SETUP_PROMPT = `Install and start the Browse Plus Agent local bridge on this machine:
 
 1. Check that Node.js 18+ is installed (\`node -v\`). If missing or older than 18, install or switch to Node.js 18+.
-2. Locate the \`browse-plus-agent\` / \`browser-plus-agent\` repository on disk (or clone \`https://github.com/meviusisback/browser-plus-agent.git\` into a permanent folder if it is not cloned yet). No \`npm install\` is needed — the bridge has zero dependencies.
-3. Start the bridge (\`npm run bridge\` or \`node bridge/server.mjs\`) in the background with \`BPA_ALLOWED_EXTENSION_ID=${EXTENSION_ID}\` so this extension is allowed to talk to it (or set up a user service such as \`systemd --user\` on Linux / \`launchd\` on macOS if I want it to auto-start on login) so it stays running on \`http://127.0.0.1:4773\`. It creates a bearer auth token at \`~/.config/browse-plus-agent/bridge.token\`.
+2. Locate the \`browser-plus-agent-firefox\` repository on disk (or clone \`https://github.com/meviusisback/browser-plus-agent-firefox.git\` into a permanent folder if it is not cloned yet). No \`npm install\` is needed — the bridge has zero dependencies.
+3. Start the bridge (\`npm run bridge\` or \`node bridge/server.mjs\`) in the background with \`BPA_ALLOWED_EXTENSION_ID=${EXTENSION_ID}\` so this extension is allowed to talk to it (or set up a user service such as \`systemd --user\` on Linux / \`launchd\` on macOS if I want it to auto-start on login) so it stays running on \`http://127.0.0.1:4773\`. On Firefox \`BPA_ALLOWED_EXTENSION_ID\` takes the per-profile \`moz-extension://<uuid>\` host (or the full origin); comma-separated Chrome/Firefox entries are supported.
+
 4. Verify it is healthy by checking \`curl -fsS -H "Authorization: Bearer $(cat ~/.config/browse-plus-agent/bridge.token)" http://127.0.0.1:4773/api/discover\` and confirm \`"ok":true\`.
 5. Tell me the repo path, whether it is running as a background service or foreground process, which agents were discovered, and remind me to paste the token from \`~/.config/browse-plus-agent/bridge.token\` into Extension Settings -> Local Bridge Token.`;
 
@@ -132,7 +144,7 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/path/to/browser-plus-agent
+WorkingDirectory=/path/to/browser-plus-agent-firefox
 Environment=BPA_ALLOWED_EXTENSION_ID=${EXTENSION_ID}
 ExecStart=/usr/bin/node bridge/server.mjs
 Restart=on-failure
@@ -170,6 +182,8 @@ const ui = {
   cardModeEmbed: document.getElementById("cardModeEmbed"),
   scanBtn: document.getElementById("scanBtn"),
   bridgeNotice: document.getElementById("bridgeNotice"),
+  permissionBanner: document.getElementById("permissionBanner"),
+  grantBridgeAccessBtn: document.getElementById("grantBridgeAccessBtn"),
   scanStatus: document.getElementById("scanStatus"),
   favouriteAgent: document.getElementById("favouriteAgent"),
   agentList: document.getElementById("agentList"),
@@ -181,6 +195,8 @@ const ui = {
   chkRelayDetail: document.getElementById("chkRelayDetail"),
   chkExtBadge: document.getElementById("chkExtBadge"),
   chkExtDetail: document.getElementById("chkExtDetail"),
+  chkFirefoxBadge: document.getElementById("chkFirefoxBadge"),
+  chkFirefoxDetail: document.getElementById("chkFirefoxDetail"),
   chkAgentsBadge: document.getElementById("chkAgentsBadge"),
   chkAgentsDetail: document.getElementById("chkAgentsDetail"),
   browseActionStatus: document.getElementById("browseActionStatus"),
@@ -251,6 +267,7 @@ const ui = {
   ollamaNumCtx: document.getElementById("ollamaNumCtx"),
   llamaCppUrl: document.getElementById("llamaCppUrl"),
   opencodeServeUrl: document.getElementById("opencodeServeUrl"),
+  extensionCorsOrigin: document.getElementById("extensionCorsOrigin"),
   tagTemplate: document.getElementById("tagTemplate"),
   autoSync: document.getElementById("autoSync"),
   includePageContext: document.getElementById("includePageContext"),
@@ -319,6 +336,7 @@ async function init() {
   renderShortcutList();
   hydrateOnboarding();
   bindEvents();
+  await updateBridgePermissionBanner();
   await scanAndAutoConfigure({ autoSave: false });
   if (location.hash === "#ardia-provider" || location.hash === "#shortcuts") {
     requestAnimationFrame(() => {
@@ -355,6 +373,11 @@ function hydrateForm() {
   ui.ollamaNumCtx.value = String(normalizeOllamaNumCtx(settings.ollamaNumCtx));
   ui.llamaCppUrl.value = settings.llamaCppUrl || DEFAULTS.llamaCppUrl;
   ui.opencodeServeUrl.value = settings.opencodeServeUrl || DEFAULTS.opencodeServeUrl;
+  if (ui.extensionCorsOrigin) {
+    ui.extensionCorsOrigin.textContent =
+      getExtensionOrigin(chrome.runtime) ||
+      (isFirefoxExtensionRuntime(chrome.runtime) ? "moz-extension://<uuid-host>" : "chrome-extension://<your-ext-id>");
+  }
   ui.openaiBaseUrl.value = settings.openaiBaseUrl || DEFAULTS.openaiBaseUrl;
   hydrateSecretInput(ui.openaiKey, Boolean(apiKeys["openai-api"]), "sk-... (OpenAI, OpenRouter, Groq)");
   hydrateSecretInput(ui.anthropicKey, Boolean(apiKeys["anthropic-api"]), "sk-ant-...");
@@ -589,6 +612,7 @@ function bindEvents() {
   }
 
   ui.scanBtn.addEventListener("click", () => scanAndAutoConfigure({ autoSave: true }));
+  ui.grantBridgeAccessBtn?.addEventListener("click", handleGrantBridgeAccessClick);
   ui.browserControlProvider?.addEventListener("change", async () => {
     const provider = normalizeBrowserControlProvider(ui.browserControlProvider.value);
     settings.browserControlProvider = provider;
@@ -737,6 +761,53 @@ function bindOnboardingEvents() {
     await chrome.storage.local.set({ [BRIDGE_ONBOARDING_DISMISSED_KEY]: false }).catch(() => {});
     ui.onboardingCard?.scrollIntoView({ behavior: "smooth", block: "start" });
   });
+}
+
+/** True when this Firefox profile has granted the local bridge host_permissions. */
+async function hasLocalBridgePermission() {
+  if (!isFirefoxExtensionRuntime(chrome.runtime)) return true;
+  if (!chrome.permissions?.contains) return true;
+  try {
+    return await chrome.permissions.contains({ origins: LOCAL_BRIDGE_ORIGINS });
+  } catch {
+    return true;
+  }
+}
+
+async function updateBridgePermissionBanner() {
+  if (!ui.permissionBanner) return true;
+  const granted = await hasLocalBridgePermission();
+  ui.permissionBanner.hidden = granted;
+  return granted;
+}
+
+/**
+ * Firefox MV3 does not auto-grant host_permissions. chrome.permissions.request
+ * must run synchronously inside the click handler to keep the user gesture.
+ */
+function handleGrantBridgeAccessClick() {
+  if (!chrome.permissions?.request) return;
+  let requested;
+  try {
+    requested = chrome.permissions.request({ origins: LOCAL_BRIDGE_ORIGINS });
+  } catch {
+    setStatus(ui.scanStatus, "Could not request local bridge access.", "error");
+    return;
+  }
+  Promise.resolve(requested)
+    .then((granted) => {
+      if (ui.permissionBanner) ui.permissionBanner.hidden = Boolean(granted);
+      updateBridgePermissionBanner().catch(() => {});
+      if (granted) {
+        setStatus(ui.scanStatus, "Local bridge access granted. Scanning…", "success");
+        scanAndAutoConfigure({ autoSave: false }).catch(() => {});
+      } else {
+        setStatus(ui.scanStatus, "Local bridge access was not granted.", "error");
+      }
+    })
+    .catch(() => {
+      setStatus(ui.scanStatus, "Local bridge access was not granted.", "error");
+    });
 }
 
 async function ensureOriginPermission(rawUrl) {
@@ -1452,6 +1523,15 @@ function renderBrowseHealth(browse, hasBridge) {
       "http://127.0.0.1:19988",
     );
     setTile(ui.chkExtBadge, ui.chkExtDetail, "warn", "Unknown", "Start bridge to inspect pairing");
+    if (ui.chkFirefoxBadge) {
+      setTile(
+        ui.chkFirefoxBadge,
+        ui.chkFirefoxDetail,
+        "warn",
+        "Unknown",
+        "Start bridge to inspect Firefox bridge",
+      );
+    }
     setTile(ui.chkAgentsBadge, ui.chkAgentsDetail, "warn", "Unknown", "Start bridge to inspect MCP configs");
     ui.configureBrowseBtn.hidden = true;
     ui.browseGuide.open = true;
@@ -1461,6 +1541,10 @@ function renderBrowseHealth(browse, hasBridge) {
   const cliOk = Boolean(browse?.installed);
   const relayOk = Boolean(browse?.relayRunning);
   const extOk = Boolean(browse?.extensionConnected);
+  const hasFirefoxStatus = Boolean(browse && Object.prototype.hasOwnProperty.call(browse, "firefoxConnected"));
+  const firefoxConnected = Boolean(browse?.firefoxConnected);
+  const firefoxTransport = browse?.firefoxTransport || null;
+  const firefoxBrowser = browse?.firefoxBrowser || null;
   const configured = browse?.configuredAgents || [];
 
   setTile(
@@ -1485,8 +1569,22 @@ function renderBrowseHealth(browse, hasBridge) {
     ui.chkExtDetail,
     extOk ? "ok" : "warn",
     extOk ? "Connected" : "Not paired",
-    extOk ? browserNames || "Browser connected" : "Run `browse install` to pair",
+    extOk ? browserNames || "Browser connected" : "Install the OpenCode Browse Firefox add-on and run `browse firefox --webext`",
   );
+
+  if (ui.chkFirefoxBadge) {
+    const transportLabel = firefoxTransport === "webext" ? "WebExtension" : firefoxTransport === "bidi" ? "BiDi" : "";
+    const firefoxDetail = firefoxConnected
+      ? `${firefoxBrowser?.name || "Firefox"}${transportLabel ? ` · ${transportLabel}` : ""}`
+      : "Run `browse firefox --webext` (AMO add-on) or `browse firefox` (BiDi)";
+    setTile(
+      ui.chkFirefoxBadge,
+      ui.chkFirefoxDetail,
+      firefoxConnected ? "ok" : "warn",
+      firefoxConnected ? transportLabel || "Connected" : "Disconnected",
+      firefoxDetail,
+    );
+  }
 
   setTile(
     ui.chkAgentsBadge,
@@ -1503,7 +1601,8 @@ function renderBrowseHealth(browse, hasBridge) {
 
   ui.configureBrowseBtn.hidden = !cliOk;
   // Auto-collapse the guide when everything is healthy; keep open when anything needs attention.
-  ui.browseGuide.open = !(cliOk && relayOk && extOk && configured.length > 0);
+  const firefoxOk = hasFirefoxStatus ? firefoxConnected : extOk;
+  ui.browseGuide.open = !(cliOk && relayOk && extOk && firefoxOk && configured.length > 0);
 }
 
 function getSavedBridgeBaseUrl() {
@@ -1667,7 +1766,7 @@ async function onRefreshArdia() {
   } else if (outcome.kind === "forbidden") {
     setStatus(
       ui.ardiaActionStatus,
-      "Bridge rejected this extension origin (403). Restart the bridge with BPA_ALLOWED_EXTENSION_ID set.",
+      `Bridge rejected this extension origin (403). Restart the bridge with BPA_ALLOWED_EXTENSION_ID=${EXTENSION_ID} set.`,
       "error",
     );
   } else if (outcome.kind === "error") {
@@ -1705,7 +1804,11 @@ async function onFocusArdiaTab() {
 
 async function onConfigureBrowse() {
   ui.configureBrowseBtn.disabled = true;
-  setStatus(ui.browseActionStatus, "Running `browse install -y` for all detected agents…", "info");
+  setStatus(
+    ui.browseActionStatus,
+    "Running `browse install -y --no-open --no-wait` to link MCP agents (your running Firefox session is not restarted)…",
+    "info",
+  );
 
   const bridgeUrl = (ui.bridgeUrl.value.trim() || settings.bridgeUrl || DEFAULTS.bridgeUrl).replace(/\/$/, "");
   if (

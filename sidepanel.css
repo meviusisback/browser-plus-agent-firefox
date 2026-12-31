@@ -4586,6 +4586,7 @@ html[data-theme] .wf-cta-btn:hover:not(:disabled) {
 
 .wf-node-more > summary::-webkit-details-marker {
   display: none;
+  list-style: none;
 }
 
 .wf-node-more > summary::after {
@@ -5078,6 +5079,7 @@ html[data-theme] .wf-cta-btn:hover:not(:disabled) {
 
 .wf-details > summary::-webkit-details-marker {
   display: none;
+  list-style: none;
 }
 
 .wf-details > summary::after {
@@ -5466,7 +5468,8 @@ html[data-theme] .wf-cta-btn:hover:not(:disabled) {
 #ardiaPanel[hidden],
 #ardiaOldBridge[hidden],
 #ardiaSetup[hidden],
-#ardiaTabsSection[hidden] {
+#ardiaTabsSection[hidden],
+#permissionBanner[hidden] {
   display: none !important;
 }
 

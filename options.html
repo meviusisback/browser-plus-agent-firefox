@@ -29,7 +29,18 @@
     <main class="page">
       <section class="page-hero">
         <h1>Configure agents and browser control</h1>
-        <p class="subtitle">Connect local AI backends to your side panel and keep Browse MCP ready across every agent.</p>
+        <p class="subtitle">Connect local AI backends to your side panel and keep OpenCode Browse ready across every agent in Firefox.</p>
+        <p class="hint">Load this extension in Firefox from <code>about:debugging</code> → Load Temporary Add-on, or install the packaged <code>.xpi</code> from <code>about:addons</code> → Install Add-on From File. The extension origin is <code>moz-extension://&lt;uuid-host&gt;</code>.</p>
+      </section>
+
+      <section class="card" id="permissionBanner" hidden>
+        <div class="section-head">
+          <div>
+            <h2>Grant local bridge access</h2>
+            <p class="hint">Firefox requires a one-time host permission grant for local bridge endpoints (<code>127.0.0.1</code> / <code>localhost</code>).</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="grantBridgeAccessBtn">Grant local bridge access</button>
+        </div>
       </section>
 
       <!-- ==================== ONBOARDING: CONNECT LOCAL BRIDGE ==================== -->
@@ -270,6 +281,11 @@
               <span class="hint" id="chkExtDetail">Waiting for scan</span>
             </div>
             <div class="check-tile">
+              <span class="badge" id="chkFirefoxBadge">Checking…</span>
+              <strong>Firefox Bridge</strong>
+              <span class="hint" id="chkFirefoxDetail">BiDi / WebExtension</span>
+            </div>
+            <div class="check-tile">
               <span class="badge" id="chkAgentsBadge">Checking…</span>
               <strong>Agents Linked</strong>
               <span class="hint" id="chkAgentsDetail">MCP configs</span>
@@ -289,11 +305,25 @@
                 </div>
               </li>
               <li>
-                <strong>Pair browser &amp; link all installed agents</strong>:
+                <strong>Install the official OpenCode Browse Firefox add-on (primary path)</strong>:
+                <p class="hint">Get <a href="https://addons.mozilla.org/en-US/firefox/addon/opencode-browse/" target="_blank" rel="noopener">OpenCode Browse on Mozilla Add-ons</a> (<code>browse@anoma.ly</code>, v0.5.4+). You can also manage it from <code>about:addons</code>.</p>
                 <div class="cmd-row">
-                  <code>browse install -y</code>
-                  <button type="button" class="btn btn-tonal btn-sm" data-copy="browse install -y">Copy</button>
+                  <code>browse install -y --no-open --no-wait</code>
+                  <button type="button" class="btn btn-tonal btn-sm" data-copy="browse install -y --no-open --no-wait">Copy</button>
                 </div>
+                <div class="cmd-row">
+                  <code>browse firefox --webext</code>
+                  <button type="button" class="btn btn-tonal btn-sm" data-copy="browse firefox --webext">Copy</button>
+                </div>
+                <p class="hint">Links MCP agents and pairs Firefox with the add-on — no browser restart or remote debugging flags required.</p>
+              </li>
+              <li>
+                <strong>Alternative (extension-free): WebDriver BiDi</strong>:
+                <div class="cmd-row">
+                  <code>browse firefox</code>
+                  <button type="button" class="btn btn-tonal btn-sm" data-copy="browse firefox">Copy</button>
+                </div>
+                <p class="hint">Use this fallback when you do not want the Firefox add-on. The browse relay reports it as the <code>bidi</code> transport.</p>
               </li>
               <li>
                 <strong>Manual MCP entry (T3 Code, Orca, OMP, custom clients)</strong>:
@@ -409,7 +439,7 @@
         <div class="section-head">
           <div>
             <h2>Direct API Backends (Zero Bridge Required)</h2>
-            <p class="hint">Paste an API key to chat and run confirmed browser actions directly with zero terminal setup. Keys are stored unencrypted in Chrome's local extension storage (never synced to your Google account).</p>
+            <p class="hint">Paste an API key to chat and run confirmed browser actions directly with zero terminal setup. Keys are stored unencrypted in Firefox's local extension storage (never synced, never readable by content scripts).</p>
           </div>
           <div class="top-actions">
             <button type="button" class="btn btn-ghost btn-sm" id="clearKeysBtn">Clear Keys</button>
@@ -484,7 +514,7 @@
         <div class="section-head">
           <div>
             <h2>Personal Details (Form Autofill)</h2>
-            <p class="hint">Stored locally in Chrome (never synced). Included only when filling forms or checkouts—leave any field blank to omit it.</p>
+            <p class="hint">Stored locally in Firefox (never synced). Included only when filling forms or checkouts—leave any field blank to omit it.</p>
           </div>
           <div class="top-actions">
             <button type="button" class="btn btn-ghost btn-sm" id="clearProfileBtn">Clear</button>
@@ -639,6 +669,7 @@
             <label for="bridgeToken">Local Bridge Token</label>
             <input class="input input-mono" type="password" id="bridgeToken" name="bridgeToken" placeholder="Paste token from ~/.config/browse-plus-agent/bridge.token" spellcheck="false" autocomplete="off" />
             <p class="hint">Required for bridge auth (<code>~/.config/browse-plus-agent/bridge.token</code>). Stored locally (unencrypted, never synced). <button type="button" class="onboarding-link" id="clearBridgeTokenBtn">Clear token</button></p>
+            <p class="hint">Firefox Gecko isolation note: Gecko does not implement <code>storage.local.setAccessLevel</code>. This extension ships zero static <code>content_scripts</code> and registers <code>content.js</code> only for the exact configured Embedded Web UI origin, so stored secrets stay isolated to extension pages. On Chromium the extension still enforces <code>TRUSTED_CONTEXTS</code> and fails closed.</p>
           </div>
 
           <div class="field">
@@ -668,7 +699,7 @@
           <div class="field">
             <label for="opencodeServeUrl">Direct OpenCode Serve URL</label>
             <input class="input input-mono" type="url" id="opencodeServeUrl" name="opencodeServeUrl" placeholder="http://127.0.0.1:4096" spellcheck="false" autocomplete="off" required />
-            <p class="hint">Optional: run <code>opencode serve --cors "chrome-extension://&lt;your-ext-id&gt;"</code> for zero-bridge OpenCode.</p>
+            <p class="hint">Optional: run <code>opencode serve --cors "<span id="extensionCorsOrigin">moz-extension://&lt;uuid-host&gt;</span>"</code> (or <code>chrome-extension://&lt;your-ext-id&gt;</code> on Chromium) for zero-bridge OpenCode.</p>
           </div>
 
           <div class="field">
@@ -757,7 +788,7 @@
       </form>
 
       <footer class="page-footer">
-        <span>Manifest V3 · zero dependencies · runs locally on 127.0.0.1</span>
+        <span>Firefox Manifest V3 · zero dependencies · runs locally on 127.0.0.1</span>
       </footer>
     </main>
 
