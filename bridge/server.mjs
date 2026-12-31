@@ -2262,7 +2262,10 @@ async function handleChat(req, res, body) {
 
 function isAllowedOrigin(origin) {
   if (!origin) return false;
-  return isAllowedExtensionOrigin(origin, { allowedOrigins: ALLOWED_EXTENSION_ORIGINS });
+  return isAllowedExtensionOrigin(origin, {
+    allowedOrigins: ALLOWED_EXTENSION_ORIGINS,
+    allowAnyOrigin: ALLOW_ANY_EXTENSION_ORIGIN,
+  });
 }
 
 function isAllowedHost(req) {
@@ -2578,7 +2581,7 @@ server.listen(PORT, HOST, () => {
     );
   } else {
     console.warn(
-      `WARNING: BPA_ALLOWED_EXTENSION_ID is not set, so well-formed local extension origins (chrome-extension://<32-char-id> or moz-extension://<uuid-host>) presenting the bearer token are accepted while http(s) and malformed origins are rejected. Pin your extension origin(s) with comma-separated BPA_ALLOWED_EXTENSION_ID=<32-char-chrome-id>,<firefox-uuid-host> (or explicit full origins).`,
+      `WARNING: BPA_ALLOWED_EXTENSION_ID is not set, so every browser extension origin is rejected. Set BPA_ALLOWED_EXTENSION_ID=<32-char-chrome-id>,<firefox-uuid-host> (or explicit full origins) to authorize your installed copy, or set BPA_ALLOW_ANY_EXTENSION_ORIGIN=1 (or BPA_REQUIRE_EXTENSION_ID=0) to accept any well-formed local Chrome or Firefox extension origin.`,
     );
   }
   console.log(

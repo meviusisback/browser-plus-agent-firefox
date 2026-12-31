@@ -214,34 +214,50 @@ describe("Firefox MV3 manifest structure", () => {
 // ---------------------------------------------------------------------------
 
 describe("bridge origin allowlist", () => {
-  const loadServerIsAllowedOrigin = (allowedOrigins) => {
+  const loadServerIsAllowedOrigin = (allowedOrigins, allowAnyOrigin = false) => {
     const fnSource = extractFunction(SERVER, "isAllowedOrigin");
     return new Function(
       "isAllowedExtensionOrigin",
       "ALLOWED_EXTENSION_ORIGINS",
+      "ALLOW_ANY_EXTENSION_ORIGIN",
       `"use strict";\n${fnSource}\nreturn isAllowedOrigin;`,
-    )(isAllowedExtensionOrigin, allowedOrigins);
+    )(isAllowedExtensionOrigin, allowedOrigins, allowAnyOrigin);
   };
 
-  it("accepts moz-extension://<uuid> and chrome-extension://<id> when unpinned, rejecting invalid origins", () => {
-    const isAllowedOrigin = loadServerIsAllowedOrigin(parseAllowedExtensionOrigins(""));
-    assert.equal(isAllowedOrigin(`moz-extension://${UUID}`), true);
-    assert.equal(isAllowedOrigin(`chrome-extension://${CHROME_ID}`), true);
-    for (const bad of [
-      "https://evil.example",
-      "http://127.0.0.1:4773",
-      `moz-extension://${UUID.toUpperCase()}`.replace("1A2B3C4D", "zzzz"),
-      "moz-extension://not-a-uuid",
-      "chrome-extension://short",
-      "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
-      "chrome-extension://*",
-      "moz-extension://*",
-      "",
-      null,
-      undefined,
-    ]) {
+  const INVALID_ORIGINS = [
+    "https://evil.example",
+    "http://127.0.0.1:4773",
+    `moz-extension://${UUID}`.replace("1a2b3c4d", "zzzzzzzz"),
+    "moz-extension://not-a-uuid",
+    "chrome-extension://short",
+    "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    "chrome-extension://*",
+    "moz-extension://*",
+    "",
+    null,
+    undefined,
+  ];
+
+  it("rejects every extension origin when unpinned by default (default-deny)", () => {
+    const isAllowedOrigin = loadServerIsAllowedOrigin(parseAllowedExtensionOrigins(""), false);
+    assert.equal(isAllowedOrigin(`moz-extension://${UUID}`), false);
+    assert.equal(isAllowedOrigin(`chrome-extension://${CHROME_ID}`), false);
+    for (const bad of INVALID_ORIGINS) {
       assert.equal(isAllowedOrigin(bad), false, `${String(bad)} must be rejected`);
     }
+  });
+
+  it("accepts well-formed Chrome/Firefox origins only with allowAnyOrigin opt-out, rejecting invalid origins", () => {
+    const isAllowedOrigin = loadServerIsAllowedOrigin(parseAllowedExtensionOrigins(""), true);
+    assert.equal(isAllowedOrigin(`moz-extension://${UUID}`), true);
+    assert.equal(isAllowedOrigin(`chrome-extension://${CHROME_ID}`), true);
+    for (const bad of INVALID_ORIGINS) {
+      assert.equal(isAllowedOrigin(bad), false, `${String(bad)} must be rejected`);
+    }
+    // Pinned origins still restrict even if allowAnyOrigin is set.
+    const pinned = loadServerIsAllowedOrigin(parseAllowedExtensionOrigins(CHROME_ID), true);
+    assert.equal(pinned(`chrome-extension://${CHROME_ID}`), true);
+    assert.equal(pinned(`moz-extension://${UUID}`), false);
   });
 
   it("parses comma-separated BPA_ALLOWED_EXTENSION_ID entries (IDs, UUID hosts, full origins)", () => {
@@ -273,10 +289,11 @@ describe("bridge origin allowlist", () => {
     assert.equal(canonicalExtensionOrigin("chrome-extension://*"), null);
   });
 
-  it("bridge route handles moz-extension browser-context cleanly and pins origins in source", () => {
-    assert.match(SERVER, /if \(\/\^moz-extension:\\\/\\\/\/i\.test\(requestOrigin\)\) \{\s*sendJson\(req, res, 200, \{ ok: true, insideArdia: false \}\);/);
-    assert.match(SERVER, /parseAllowedExtensionOrigins\(ALLOWED_EXTENSION_ID\)/);
-  });
+    it("bridge route handles moz-extension browser-context cleanly and pins origins in source", () => {
+      assert.match(SERVER, /if \(\/\^moz-extension:\\\/\\\/\/i\.test\(requestOrigin\)\) \{\s*sendJson\(req, res, 200, \{ ok: true, insideArdia: false \}\);/);
+      assert.match(SERVER, /parseAllowedExtensionOrigins\(ALLOWED_EXTENSION_ID\)/);
+      assert.match(SERVER, /allowAnyOrigin: ALLOW_ANY_EXTENSION_ORIGIN/);
+    });
 });
 
 // ---------------------------------------------------------------------------

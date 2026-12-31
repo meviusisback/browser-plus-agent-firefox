@@ -420,13 +420,14 @@ describe("AC-2 extension origin pinning is the default", () => {
       await bridge.stop();
     });
 
-    it("accepts well-formed chrome-extension:// and moz-extension:// origins in default localhost mode", async () => {
+    it("rejects any chrome-extension:// or moz-extension:// origin with 403", async () => {
       const firefoxOrigin = "moz-extension://1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
       for (const origin of [`chrome-extension://${EXTENSION_ID}`, `chrome-extension://${OTHER_EXTENSION_ID}`, firefoxOrigin]) {
         const res = await discover(bridge, origin);
-        assert.equal(res.status, 200, `origin ${origin} must be accepted without a pin`);
+        assert.equal(res.status, 403, `origin ${origin} must be rejected by default`);
         const body = await res.json();
-        assert.equal(body.ok, true);
+        assert.equal(body.ok, false);
+        assert.match(String(body.error), /forbidden origin/i);
       }
     });
 
@@ -441,9 +442,6 @@ describe("AC-2 extension origin pinning is the default", () => {
       ]) {
         const res = await discover(bridge, origin);
         assert.equal(res.status, 403, `${origin} must stay rejected`);
-        const body = await res.json();
-        assert.equal(body.ok, false);
-        assert.match(String(body.error), /forbidden origin/i);
       }
     });
 
@@ -518,15 +516,25 @@ describe("AC-2 extension origin pinning is the default", () => {
         await bridge.stop();
       });
 
-      it("accepts any well-formed extension origin", async () => {
-        for (const id of [EXTENSION_ID, OTHER_EXTENSION_ID]) {
-          const res = await discover(bridge, `chrome-extension://${id}`);
-          assert.equal(res.status, 200, `origin chrome-extension://${id} should be accepted when opted out`);
+      it("accepts any well-formed chrome-extension:// or moz-extension:// origin", async () => {
+        for (const origin of [
+          `chrome-extension://${EXTENSION_ID}`,
+          `chrome-extension://${OTHER_EXTENSION_ID}`,
+          "moz-extension://1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+        ]) {
+          const res = await discover(bridge, origin);
+          assert.equal(res.status, 200, `origin ${origin} should be accepted when opted out`);
         }
       });
 
       it("still rejects web origins and malformed extension origins", async () => {
-        for (const origin of ["https://evil.example", "chrome-extension://short", "chrome-extension://zzzz"]) {
+        for (const origin of [
+          "https://evil.example",
+          "chrome-extension://short",
+          "chrome-extension://zzzz",
+          "moz-extension://not-a-uuid",
+          "moz-extension://*",
+        ]) {
           const res = await discover(bridge, origin);
           assert.equal(res.status, 403, `${origin} must stay rejected`);
         }

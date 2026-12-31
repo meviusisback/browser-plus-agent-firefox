@@ -57,20 +57,21 @@ export function parseAllowedExtensionOrigins(raw) {
 }
 
 /**
- * True when `origin` is a well-formed extension origin allowed by `allowedOrigins`.
- * With no pinned origins (default localhost mode), any well-formed Chrome or
- * Firefox extension origin is accepted; http(s), wildcard and malformed origins
- * are always rejected.
+ * True when `origin` is a well-formed extension origin allowed by the config.
+ * - With pinned origins, only exact canonical matches are accepted.
+ * - With no pinned origins, the default is deny-all; only an explicit
+ *   `allowAnyOrigin` opt-out accepts well-formed Chrome/Firefox extension origins.
+ * http(s), wildcard and malformed origins are always rejected.
  *
  * @param {unknown} origin
- * @param {{ allowedOrigins?: string[] }} [options]
+ * @param {{ allowedOrigins?: string[], allowAnyOrigin?: boolean }} [options]
  * @returns {boolean}
  */
-export function isAllowedExtensionOrigin(origin, { allowedOrigins = [] } = {}) {
+export function isAllowedExtensionOrigin(origin, { allowedOrigins = [], allowAnyOrigin = false } = {}) {
   const canonical = canonicalExtensionOrigin(origin);
   if (!canonical) return false;
   if (Array.isArray(allowedOrigins) && allowedOrigins.length > 0) {
     return allowedOrigins.includes(canonical);
   }
-  return true;
+  return allowAnyOrigin === true;
 }
