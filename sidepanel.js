@@ -2541,13 +2541,13 @@ function renderBrowsePill() {
   const activeUrl = state.activeTab?.url || "";
   const activeTabId = state.activeTab?.tabId;
 
-  const isCurrentTabOn = tabs.some(
-    (t) =>
-      Boolean(t.lent) &&
-      ((typeof activeTabId === "number" && Number(t.id) === activeTabId) ||
-        Boolean(activeUrl && t.url && t.url === activeUrl)),
-  );
-  const lentElsewhere = tabs.filter((t) => t.lent);
+  // The relay lists every tab OpenCode Browse can drive: agent-opened tabs
+  // (owner "relay", lent false) and user-lent tabs (lent true). Both are ON.
+  const matchesActiveTab = (t) =>
+    (typeof activeTabId === "number" && Number(t.id) === activeTabId) ||
+    Boolean(activeUrl && t.url && t.url === activeUrl);
+  const isCurrentTabOn = tabs.some(matchesActiveTab);
+  const lentElsewhere = tabs.filter((t) => !matchesActiveTab(t));
 
   const firefoxAddonLabel = firefoxTransport === "webext" ? " (OpenCode Browse Firefox add-on popup)" : "";
   if (isCurrentTabOn) {

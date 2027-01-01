@@ -717,6 +717,21 @@ describe("sidepanel.js Firefox awareness", () => {
     assert.equal(on.classList.contains("is-ok"), true);
     assert.match(on.dataset.tooltip, /add-on/i);
 
+    const agentOpened = renderPill({
+      installed: true,
+      extensionConnected: true,
+      firefoxConnected: true,
+      firefoxTransport: "webext",
+      firefoxBrowser: { id: "firefox-webext", name: "Firefox", connected: true },
+      tabs: [{ id: 1, url: "https://docs.example.test/a", lent: false, owner: "relay" }],
+    });
+    assert.equal(
+      agentOpened.classList.contains("is-ok"),
+      true,
+      "an agent-opened tab listed by the relay is ON even when lent is false",
+    );
+    assert.match(agentOpened.dataset.tooltip, /ON for this tab/);
+
     const off = renderPill({
       installed: true,
       extensionConnected: true,
