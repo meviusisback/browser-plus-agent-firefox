@@ -556,13 +556,73 @@ function mapEntries(value, map) {
 function normalizeBrowsers(value) {
   return mapEntries(value, (b) => {
     const tabs = Number(b.tabs ?? b.tabCount ?? (Array.isArray(b.tabList) ? b.tabList.length : 0));
-    return {
+    const entry = {
       id: b.id ?? b.browser ?? b.name ?? null,
       name: b.name ?? b.label ?? "",
       connected: Boolean(b.connected ?? b.ready ?? true),
       tabs: Number.isFinite(tabs) ? tabs : 0,
     };
+    if (typeof b.driver === "string" && b.driver) entry.driver = b.driver;
+    if (typeof b.protocol === "string" && b.protocol) entry.protocol = b.protocol;
+    if (typeof b.transport === "string" && b.transport) entry.transport = b.transport;
+    if (typeof b.default === "boolean") entry.default = b.default;
+    if (typeof b.preferred === "boolean") entry.preferred = b.preferred;
+    if (typeof b.version === "string" && b.version) entry.version = b.version;
+    return entry;
   });
+}
+
+/**
+ * True when a normalized browser entry describes a Firefox-family browser
+ * (Firefox/Gecko/Zen, WebDriver BiDi, or the OpenCode Browse Firefox add-on).
+ *
+ * @param {any} browser
+ * @returns {boolean}
+ */
+function isFirefoxBrowserEntry(browser) {
+  if (!browser || typeof browser !== "object") return false;
+  const protocol = String(browser.protocol || "").toLowerCase();
+  const transport = String(browser.transport || "").toLowerCase();
+  const driver = String(browser.driver || "").toLowerCase();
+  const label = `${browser.id ?? ""} ${browser.name ?? ""}`.toLowerCase();
+  if (protocol === "bidi") return true;
+  if (/firefox|bidi|webext/.test(driver)) return true;
+  if (/firefox|zen|gecko/.test(label)) return true;
+  if (transport === "bidi" || transport === "webext") return true;
+  return false;
+}
+
+/**
+ * Pick the connected Firefox browser entry, preferring preferred/default.
+ *
+ * @param {any[]} browsers
+ * @returns {any | null}
+ */
+function resolveFirefoxBrowser(browsers) {
+  if (!Array.isArray(browsers)) return null;
+  const connected = browsers.filter((b) => isFirefoxBrowserEntry(b) && b?.connected);
+  if (connected.length === 0) return null;
+  return (
+    connected.find((b) => b.preferred === true) ||
+    connected.find((b) => b.default === true) ||
+    connected[0]
+  );
+}
+
+/**
+ * Derive the Firefox control transport: "bidi", "webext", or null.
+ *
+ * @param {any} browser
+ * @returns {"bidi" | "webext" | null}
+ */
+function firefoxTransportFor(browser) {
+  if (!browser || typeof browser !== "object") return null;
+  const protocol = String(browser.protocol || "").toLowerCase();
+  const transport = String(browser.transport || "").toLowerCase();
+  const driver = String(browser.driver || "").toLowerCase();
+  if (protocol === "webext" || transport === "webext" || /webext/.test(driver)) return "webext";
+  if (protocol === "bidi" || transport === "bidi" || /bidi/.test(driver)) return "bidi";
+  return null;
 }
 
 /**
@@ -696,6 +756,8 @@ function setupFromCli(parsed, executable) {
 function buildBrowsePayload({ setupMeta, relayInfo, relayRunning, fallbackEndpoint }) {
   const meta = setupMeta && typeof setupMeta === "object" ? setupMeta : {};
   const installed = meta.installed !== undefined ? Boolean(meta.installed) : false;
+  const browsers = relayInfo?.browsers ?? [];
+  const firefoxBrowser = resolveFirefoxBrowser(browsers);
 
   return {
     installed,
@@ -704,7 +766,10 @@ function buildBrowsePayload({ setupMeta, relayInfo, relayRunning, fallbackEndpoi
     relayRunning: Boolean(relayInfo?.endpoint || relayRunning),
     relayEndpoint: relayInfo?.endpoint || meta.relayEndpoint || fallbackEndpoint,
     extensionConnected: Boolean(relayInfo?.extensionConnected),
-    browsers: relayInfo?.browsers ?? [],
+    browsers,
+    firefoxBrowser,
+    firefoxConnected: Boolean(firefoxBrowser?.connected),
+    firefoxTransport: firefoxTransportFor(firefoxBrowser),
     tabs: relayInfo?.tabs ?? [],
     configuredAgents: Array.isArray(meta.configuredAgents) ? meta.configuredAgents : [],
     nextStep: meta.nextStep ?? null,

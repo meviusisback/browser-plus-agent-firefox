@@ -24,6 +24,8 @@ import {
   SENSITIVE_FIELD_NAME_SOURCE,
   SENSITIVE_NUMERIC_CODE_SOURCE,
   buildBridgeHeaders,
+  getExtensionHost,
+  isFirefoxExtensionRuntime,
   isLoopbackUrl,
   isT3Url,
 } from "./lib/config.js";
@@ -116,6 +118,11 @@ async function checkTrustedStorageAccess() {
   const area = chrome.storage?.local;
   const setAccessLevel = area?.setAccessLevel?.bind(area);
   if (typeof setAccessLevel !== "function") {
+    if (isFirefoxExtensionRuntime(chrome.runtime)) {
+      // Gecko has no storage.local.setAccessLevel. Firefox isolation relies on
+      // zero static content_scripts plus explicit per-origin embed registration.
+      return { ok: true, error: "" };
+    }
     return {
       ok: false,
       error:
@@ -166,9 +173,18 @@ ensureSecretsStorageAccess().catch((error) => {
 // ---------------------------------------------------------------------------
 
 // Clicking the toolbar icon opens the side panel instead of a popup.
-chrome.sidePanel
-  ?.setPanelBehavior({ openPanelOnActionClick: true })
-  .catch((error) => console.warn("[Browse Plus Agent] setPanelBehavior failed:", error));
+if (chrome.sidePanel?.setPanelBehavior) {
+  chrome.sidePanel
+    .setPanelBehavior({ openPanelOnActionClick: true })
+    .catch((error) => console.warn("[Browse Plus Agent] setPanelBehavior failed:", error));
+}
+
+// Firefox MV3 has no sidePanel API: toggle the sidebar_action synchronously
+// inside the toolbar click handler so Gecko keeps the user gesture.
+function handleActionClicked() {
+  globalThis.browser?.sidebarAction?.toggle?.();
+}
+chrome.action?.onClicked?.addListener(handleActionClicked);
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -215,8 +231,10 @@ function isEmbedSessionActive() {
  * Install a session-scoped framing rule ONLY while Embedded Web UI mode is active.
  *
  * Tight-scoping invariants (do not loosen any of them):
- *  - `initiatorDomains: [chrome.runtime.id]` — only requests started by this
- *    extension's own pages (the side-panel iframe), never by a web page.
+ *  - `initiatorDomains: [getExtensionHost()]` — the extension's own origin host
+ *    (32-char Chrome id or Firefox moz-extension UUID host), only requests
+ *    started by this extension's own pages (the side-panel iframe), never by a
+ *    web page.
  *  - `urlFilter: "|<t3Url origin>/"` — only the exact configured T3 origin, not
  *    a domain wildcard and not every loopback port.
  *  - `resourceTypes: ["sub_frame"]` — only the embedded frame document; top-level
@@ -262,7 +280,7 @@ async function syncEmbedDnrRules() {
           condition: {
             // Exact origin (no wildcard) + extension-only initiator + sub_frame only.
             urlFilter: `|${parsed.origin}/`,
-            initiatorDomains: [chrome.runtime.id],
+            initiatorDomains: [getExtensionHost(chrome.runtime) || chrome.runtime.id],
             resourceTypes: ["sub_frame"],
           },
         });
@@ -684,16 +702,57 @@ function isTrustedEmbedContentSender(sender) {
   return senderOrigin === targetOrigin;
 }
 
+/**
+ * Firefox Gecko sidebar-iframe trust check: no ancestorOrigins in content.js,
+ * so trust is proven by the port sender shape. A sidebar iframe has frameId > 0
+ * and never carries sender.tab; a webpage iframe always carries sender.tab.
+ */
+function isTrustedFirefoxEmbedPortSender(sender) {
+  return Boolean(
+    sender?.id === chrome.runtime.id &&
+      typeof sender?.frameId === "number" &&
+      sender.frameId > 0 &&
+      !sender?.tab &&
+      isTrustedEmbedContentSender(sender),
+  );
+}
+
+/** Firefox uses the sidebar iframe sender shape check; Chromium uses origin. */
+function isTrustedEmbedSender(sender) {
+  return isFirefoxExtensionRuntime(chrome.runtime)
+    ? isTrustedFirefoxEmbedPortSender(sender)
+    : isTrustedEmbedContentSender(sender);
+}
+
+/**
+ * Validate an embed-content port. Firefox sidebar iframes prove trust by sender
+ * shape and get an explicit EMBED_TRUST_OK before content.js activates.
+ */
+function handleEmbedContentConnect(port) {
+  const firefoxRuntime = isFirefoxExtensionRuntime(chrome.runtime);
+  const firefoxTrusted = isTrustedFirefoxEmbedPortSender(port.sender);
+  const trusted = firefoxRuntime ? firefoxTrusted : isTrustedEmbedContentSender(port.sender);
+  if (!trusted) {
+    port.disconnect();
+    return false;
+  }
+  embedContentPorts.add(port);
+  port.onDisconnect.addListener(() => {
+    embedContentPorts.delete(port);
+  });
+  if (firefoxRuntime && firefoxTrusted) {
+    try {
+      port.postMessage({ type: "EMBED_TRUST_OK" });
+    } catch {
+      /* port already closed */
+    }
+  }
+  return true;
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === "embed-content") {
-    if (!isTrustedEmbedContentSender(port.sender)) {
-      port.disconnect();
-      return;
-    }
-    embedContentPorts.add(port);
-    port.onDisconnect.addListener(() => {
-      embedContentPorts.delete(port);
-    });
+    handleEmbedContentConnect(port);
     return;
   }
 
@@ -1315,7 +1374,7 @@ chrome.runtime.onStartup.addListener(() => {
  */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // Allow the embed content script to read ONLY the active tab context (no privileged actions).
-  if (message?.type === "GET_ACTIVE_TAB" && isTrustedEmbedContentSender(sender)) {
+  if (message?.type === "GET_ACTIVE_TAB" && isTrustedEmbedSender(sender)) {
     (async () => {
       const tab = await resolveActiveTab();
       if (isInjectable(tab)) {
@@ -1438,12 +1497,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
-chrome.commands?.onCommand?.addListener((command, tab) => {
-  if (command === "capture-screenshot") {
-    if (typeof tab?.windowId === "number") {
-      // Call synchronously before any await to preserve the user gesture for sidePanel.open().
-      chrome.sidePanel?.open?.({ windowId: tab.windowId }).catch(() => {});
+/**
+ * Open the sidebar synchronously inside a command handler. Firefox drops the
+ * user gesture across await/microtasks, so this must be the first call and must
+ * never be awaited. Chromium's sidePanel.open() remains the fallback.
+ */
+function openSidebarFromUserGesture(tab) {
+  const sidebarAction = globalThis.browser?.sidebarAction;
+  if (sidebarAction?.open) {
+    try {
+      const result = sidebarAction.open();
+      if (result && typeof result.catch === "function") result.catch(() => {});
+    } catch {
+      /* ignore */
     }
+    return;
+  }
+  if (typeof tab?.windowId === "number") {
+    try {
+      const result = chrome.sidePanel?.open?.({ windowId: tab.windowId });
+      if (result && typeof result.catch === "function") result.catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function handleCommand(command, tab) {
+  if (command === "capture-screenshot") {
+    // Synchronous call before any await preserves the user gesture.
+    openSidebarFromUserGesture(tab);
     captureTabScreenshot({
       mode: "region",
       tabId: tab?.id,
@@ -1455,16 +1538,16 @@ chrome.commands?.onCommand?.addListener((command, tab) => {
   }
 
   if (command === "focus-sidebar") {
-    if (typeof tab?.windowId === "number") {
-      // Synchronous call keeps the command's user gesture for sidePanel.open().
-      chrome.sidePanel?.open?.({ windowId: tab.windowId }).catch(() => {});
-    }
+    // Synchronous call keeps the command's user gesture.
+    openSidebarFromUserGesture(tab);
     // The panel may still be loading; leave a flag it consumes on init, and
     // also message an already-open panel for an immediate focus.
     chrome.storage.session?.set({ focusComposerPending: Date.now() })?.catch(() => {});
     chrome.runtime.sendMessage({ type: "FOCUS_COMPOSER" }).catch(() => {});
   }
-});
+}
+
+chrome.commands?.onCommand?.addListener(handleCommand);
 
 // ---------------------------------------------------------------------------
 // Live page snapshot extractor (runs in active tab on send)
@@ -1714,8 +1797,14 @@ async function focusTab(tabId, url) {
     tab = await chrome.tabs.get(numericId).catch(() => null);
   }
   if (!tab && url) {
+    // Non-numeric WebDriver BiDi / relay tab ids fall back to URL matching.
     const matches = await chrome.tabs.query({}).catch(() => []);
-    tab = matches.find((t) => t.url === url) || null;
+    const targetUrl = String(url || "");
+    const stripSlash = (value) => String(value || "").replace(/\/+$/, "");
+    tab =
+      matches.find((t) => t.url === targetUrl) ||
+      matches.find((t) => t.url && stripSlash(t.url) === stripSlash(targetUrl)) ||
+      null;
   }
   if (!tab) return { ok: false, error: "Lent tab is no longer open." };
 

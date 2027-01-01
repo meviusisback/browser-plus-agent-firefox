@@ -14,6 +14,7 @@ import {
   API_KEYS_KEY,
   BRIDGE_TOKEN_KEY,
   DEFAULTS,
+  LOCAL_BRIDGE_ORIGINS,
   PROFILE_DEFAULTS,
   USER_PROFILE_KEY,
   agentSupportsProfiles,
@@ -21,6 +22,8 @@ import {
   formatTag,
   formatUserProfile,
   getAgentProfileKind,
+  getExtensionBridgeId,
+  isFirefoxExtensionRuntime,
   wrapUntrustedPageSnapshot,
 } from "./lib/config.js";
 import {
@@ -246,6 +249,8 @@ const ui = {
   bridgeBannerTitle: document.getElementById("bridgeBannerTitle"),
   bridgeBannerDetail: document.getElementById("bridgeBannerDetail"),
   copyBridgeCmd: document.getElementById("copyBridgeCmd"),
+  permissionBanner: document.getElementById("permissionBanner"),
+  grantBridgeAccessBtn: document.getElementById("grantBridgeAccessBtn"),
   retryBridge: document.getElementById("retryBridge"),
   chatMessages: document.getElementById("chatMessages"),
   toolConfirmBar: document.getElementById("toolConfirmBar"),
@@ -410,6 +415,7 @@ async function init() {
   renderToolbar();
   applyShortcutHints();
   consumeFocusComposerPending();
+  updateBridgePermissionBanner().catch(() => {});
   // Paint from the cached tab immediately; the live tab lookup (which may wait
   // on the bridge's Ardia status) updates in the background without blocking UI.
   renderTabContext();
@@ -780,7 +786,7 @@ function bindEvents() {
       return;
     }
     if (state.bridgeOriginRejected) {
-      const envLine = `Environment=BPA_ALLOWED_EXTENSION_ID=${chrome.runtime.id}`;
+      const envLine = `Environment=BPA_ALLOWED_EXTENSION_ID=${getExtensionBridgeId(chrome.runtime)}`;
       try {
         await navigator.clipboard.writeText(envLine);
         toast("Copied systemd env line.");
@@ -798,6 +804,7 @@ function bindEvents() {
   });
 
   ui.retryBridge.addEventListener("click", () => probeNativeBackends({ forceRefresh: true }));
+  ui.grantBridgeAccessBtn?.addEventListener("click", handleGrantBridgeAccessClick);
 
   ui.toolConfirmAllow?.addEventListener("click", async () => {
     const pending = state.pendingToolConfirm;
@@ -1603,7 +1610,7 @@ async function probeNativeBackends({ forceRefresh = false, nonBlocking = false }
       return;
     }
     if (state.bridgeOriginRejected) {
-      const envLine = `Environment=BPA_ALLOWED_EXTENSION_ID=${chrome.runtime.id}`;
+      const envLine = `Environment=BPA_ALLOWED_EXTENSION_ID=${getExtensionBridgeId(chrome.runtime)}`;
       ui.bridgeBanner.hidden = false;
       if (ui.bridgeBannerTitle) ui.bridgeBannerTitle.textContent = "Bridge rejected extension origin";
       if (ui.bridgeBannerDetail) {
@@ -2545,6 +2552,7 @@ function maybeFocusNewRelayTab(browse, { finalCheck = false } = {}) {
       const usedAt = t.lastUsed ? Date.parse(t.lastUsed) : NaN;
       if (!Number.isFinite(usedAt) || usedAt < state.runStartedAt - 2000) continue;
       const key = String(t.id ?? t.url ?? "");
+      if (!key) continue;
       const sig = `${key}|${t.url || ""}|${t.lastUsed || ""}`;
       requestFocusRelayTab(t, key, sig);
     }
@@ -2553,6 +2561,7 @@ function maybeFocusNewRelayTab(browse, { finalCheck = false } = {}) {
 
   for (const t of tabs) {
     if (t.lent) continue;
+    // Relay/WebDriver BiDi tab ids are strings (e.g. "tab-3a7c"), never Number() them.
     const key = String(t.id ?? t.url ?? "");
     if (!key) continue;
     const prev = state.runStartBrowseTabs.get(key);
@@ -2629,7 +2638,35 @@ function renderBrowsePill() {
     return;
   }
 
-  if (!browse?.installed || !browse?.extensionConnected || !agent?.browseConfigured) {
+  const firefoxRuntime = isFirefoxExtensionRuntime(chrome.runtime);
+  const hasFirefoxStatus = firefoxRuntime && Boolean(browse && Object.prototype.hasOwnProperty.call(browse, "firefoxConnected"));
+  const firefoxConnected = firefoxRuntime && Boolean(browse?.firefoxConnected);
+  const firefoxTransport = firefoxRuntime ? browse?.firefoxTransport || null : null;
+
+  if (!browse?.installed || !agent?.browseConfigured) {
+    ui.browsePill.textContent = "Setup";
+    ui.browsePill.classList.add("is-err");
+    ui.browsePill.dataset.tooltip =
+      "Opencode Browse is not paired or configured for this agent.\nClick to open Browse Setup in Settings.";
+    return;
+  }
+
+  if (hasFirefoxStatus && !firefoxConnected) {
+    ui.browsePill.textContent = "Browse";
+    ui.browsePill.classList.add("is-warn");
+    ui.browsePill.dataset.tooltip =
+      "Firefox is not connected to OpenCode Browse yet.\nInstall the OpenCode Browse Firefox add-on (browse@anoma.ly) from addons.mozilla.org, then run `browse firefox --webext` (primary) or use the extension-free `browse firefox` WebDriver BiDi fallback.";
+    return;
+  }
+
+  if (hasFirefoxStatus && firefoxConnected && firefoxTransport === "bidi") {
+    ui.browsePill.textContent = "Browse";
+    ui.browsePill.classList.add("is-ok");
+    ui.browsePill.dataset.tooltip = `Opencode Browse controls Firefox directly over WebDriver BiDi (${agent.name}). No per-tab icon click or add-on popup needed.`;
+    return;
+  }
+
+  if (!hasFirefoxStatus && !browse?.extensionConnected) {
     ui.browsePill.textContent = "Setup";
     ui.browsePill.classList.add("is-err");
     ui.browsePill.dataset.tooltip =
@@ -2649,10 +2686,11 @@ function renderBrowsePill() {
   );
   const lentElsewhere = tabs.filter((t) => t.lent);
 
+  const firefoxAddonLabel = hasFirefoxStatus && firefoxTransport === "webext" ? " (OpenCode Browse Firefox add-on popup)" : "";
   if (isCurrentTabOn) {
     ui.browsePill.textContent = "Browse";
     ui.browsePill.classList.add("is-ok");
-    ui.browsePill.dataset.tooltip = `Opencode Browse is ON for this tab (${agent.name}).`;
+    ui.browsePill.dataset.tooltip = `Opencode Browse is ON for this tab (${agent.name})${firefoxAddonLabel}.`;
   } else if (lentElsewhere.length > 0) {
     const sample = lentElsewhere
       .slice(0, 2)
@@ -2670,7 +2708,9 @@ function renderBrowsePill() {
     ui.browsePill.textContent = "Browse";
     ui.browsePill.classList.add("is-err");
     ui.browsePill.dataset.tooltip =
-      "Opencode Browse extension is NOT clicked ON in any tab.\nClick the Opencode Browse icon on the page if the agent needs to control an open tab.";
+      hasFirefoxStatus && firefoxTransport === "webext"
+        ? "OpenCode Browse Firefox add-on is NOT lent to this tab.\nOpen the OpenCode Browse add-on popup (browse@anoma.ly) and click it ON for this tab."
+        : "Opencode Browse extension is NOT clicked ON in any tab.\nClick the Opencode Browse icon on the page if the agent needs to control an open tab.";
   }
 }
 
@@ -3851,9 +3891,18 @@ async function buildOptimizedPrompt(
     );
   }
   if (usesBrowseMcp) {
-    hints.push(
-      '[Browser: Use the "browse" MCP tools on the user\'s lent tab (`execute({ tab, code })`), never a separate headless browser. While the Side Panel is open, `fill`/`type` do not insert characters; set text/select/checkbox fields in one `execute` `page.evaluate` call with native value setters + input/change/blur events (match <select> by value/text) and return each read-back value.]',
-    );
+    const firefoxBrowserId = isFirefoxExtensionRuntime(chrome.runtime)
+      ? state.browseStatus?.firefoxBrowser?.id
+      : null;
+    if (firefoxBrowserId) {
+      hints.push(
+        `[Browser: Use the "browse" MCP tools on Firefox (browser: "${firefoxBrowserId}") against the user's active tab (\`execute({ tab, code })\`), never a separate headless browser or Chrome. While the Side Panel is open, \`fill\`/\`type\` do not insert characters; set text/select/checkbox fields in one \`execute\` \`page.evaluate\` call with native value setters + input/change/blur events (match <select> by value/text) and return each read-back value.]`,
+      );
+    } else {
+      hints.push(
+        '[Browser: Use the "browse" MCP tools on the user\'s lent tab (`execute({ tab, code })`), never a separate headless browser. While the Side Panel is open, `fill`/`type` do not insert characters; set text/select/checkbox fields in one `execute` `page.evaluate` call with native value setters + input/change/blur events (match <select> by value/text) and return each read-back value.]',
+      );
+    }
   }
 
   let header = "";
@@ -4293,7 +4342,7 @@ async function executeAgentPromptTurn({
     }
     if (res.status === 403) {
       throw new Error(
-        `Bridge rejected this extension's origin (HTTP 403). Set Environment=BPA_ALLOWED_EXTENSION_ID=${chrome.runtime.id} in the bridge service and restart it.`,
+        `Bridge rejected this extension's origin (HTTP 403). Set Environment=BPA_ALLOWED_EXTENSION_ID=${getExtensionBridgeId(chrome.runtime)} in the bridge service and restart it.`,
       );
     }
     if (!res.ok || !res.body) throw new Error(`Bridge returned HTTP ${res.status}`);
@@ -4739,6 +4788,53 @@ function bindTooltips() {
   });
   document.addEventListener("focusout", hide);
   document.addEventListener("pointerdown", hide);
+}
+
+/** True when this Firefox profile has granted the local bridge host_permissions. */
+async function hasLocalBridgePermission() {
+  if (!isFirefoxExtensionRuntime(chrome.runtime)) return true;
+  if (!chrome.permissions?.contains) return true;
+  try {
+    return await chrome.permissions.contains({ origins: LOCAL_BRIDGE_ORIGINS });
+  } catch {
+    return true;
+  }
+}
+
+async function updateBridgePermissionBanner() {
+  if (!ui.permissionBanner) return true;
+  const granted = await hasLocalBridgePermission();
+  ui.permissionBanner.hidden = granted;
+  return granted;
+}
+
+/**
+ * Firefox MV3 does not auto-grant host_permissions. chrome.permissions.request
+ * must run synchronously inside the click handler to keep the user gesture.
+ */
+function handleGrantBridgeAccessClick() {
+  if (!chrome.permissions?.request) return;
+  let requested;
+  try {
+    requested = chrome.permissions.request({ origins: LOCAL_BRIDGE_ORIGINS });
+  } catch {
+    toast("Could not request local bridge access.", true);
+    return;
+  }
+  Promise.resolve(requested)
+    .then((granted) => {
+      if (ui.permissionBanner) ui.permissionBanner.hidden = Boolean(granted);
+      if (granted) {
+        toast("Local bridge access granted.");
+      } else {
+        toast("Local bridge access was not granted.", true);
+      }
+      updateBridgePermissionBanner().catch(() => {});
+      probeNativeBackends({ forceRefresh: true }).catch(() => {});
+    })
+    .catch(() => {
+      toast("Local bridge access was not granted.", true);
+    });
 }
 
 async function requestOriginPermission(originPattern) {

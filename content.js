@@ -54,6 +54,11 @@
     selfDispatch: false,
     /** Port to background service worker for active-tab push updates. */
     bgPort: null,
+    /** True once this iframe has been trusted (ancestorOrigins or background handshake). */
+    embedTrusted: false,
+    /** Pending resolver waiting for background { type: "EMBED_TRUST_OK" }. */
+    embedTrustResolve: null,
+    embedTrustTimer: 0,
   };
 
   init();
@@ -62,20 +67,35 @@
   // Bootstrap
   // -------------------------------------------------------------------------
 
-  function isTrustedSidePanelEmbed(configuredT3Url) {
-    // Only run inside a direct iframe hosted by THIS extension's side panel.
-    if (window.top === window.self) return false;
-    const extOrigin = chrome.runtime.getURL("").replace(/\/$/, "");
-    const ancestors = window.location.ancestorOrigins;
-    if (!ancestors || ancestors.length !== 1 || ancestors[0] !== extOrigin) {
-      return false;
-    }
+  function embedOriginMatches(configuredT3Url) {
     try {
       const targetOrigin = new URL(configuredT3Url || DEFAULTS.t3Url).origin;
       return window.location.origin === targetOrigin;
     } catch {
       return false;
     }
+  }
+
+  function isFirefoxEmbedPath() {
+    // Gecko does not expose window.location.ancestorOrigins.
+    return typeof window.location.ancestorOrigins === "undefined";
+  }
+
+  function isTrustedSidePanelEmbed(configuredT3Url) {
+    // Only run inside a direct iframe hosted by THIS extension's side panel.
+    if (window.top === window.self) return false;
+    if (!embedOriginMatches(configuredT3Url)) return false;
+    const ancestors = window.location.ancestorOrigins;
+    if (ancestors !== undefined) {
+      const extOrigin = chrome.runtime.getURL("").replace(/\/$/, "");
+      if (!ancestors || ancestors.length !== 1 || ancestors[0] !== extOrigin) {
+        return false;
+      }
+      return true;
+    }
+    // Firefox: no ancestorOrigins. Require a direct child frame; background.js
+    // must then confirm trust via { type: "EMBED_TRUST_OK" } on embed-content.
+    return window.parent === window.top;
   }
 
   async function init() {
@@ -89,6 +109,13 @@
 
     if (state.settings.mode !== "embed" || !isTrustedSidePanelEmbed(state.settings.t3Url)) {
       return;
+    }
+
+    if (isFirefoxEmbedPath()) {
+      const trusted = await awaitEmbedTrust();
+      if (!trusted) return;
+    } else {
+      state.embedTrusted = true;
     }
 
     // Track human input (capture phase sees events from every composer).
@@ -113,19 +140,53 @@
       const port = chrome.runtime.connect({ name: "embed-content" });
       state.bgPort = port;
       port.onMessage.addListener((message) => {
+        if (message?.type === "EMBED_TRUST_OK") {
+          state.embedTrusted = true;
+          if (state.embedTrustResolve) {
+            const resolve = state.embedTrustResolve;
+            state.embedTrustResolve = null;
+            clearTimeout(state.embedTrustTimer);
+            resolve(true);
+          }
+          return;
+        }
         if (message?.type === "INJECT_ACTIVE_TAB" && message.tab) {
           handleIncomingTab(message.tab, Boolean(message.force));
         }
       });
       port.onDisconnect.addListener(() => {
         if (state.bgPort === port) state.bgPort = null;
-        if (state.settings.mode === "embed") {
+        if (state.embedTrustResolve) {
+          const resolve = state.embedTrustResolve;
+          state.embedTrustResolve = null;
+          clearTimeout(state.embedTrustTimer);
+          resolve(false);
+        }
+        if (state.embedTrusted && state.settings.mode === "embed") {
           setTimeout(connectBackgroundPort, 1000);
         }
       });
     } catch {
       state.bgPort = null;
     }
+  }
+
+  /** Firefox-only: wait for background to confirm the sidebar iframe sender. */
+  function awaitEmbedTrust() {
+    if (state.embedTrusted) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      state.embedTrustResolve = resolve;
+      state.embedTrustTimer = setTimeout(() => {
+        if (state.embedTrustResolve === resolve) state.embedTrustResolve = null;
+        resolve(false);
+      }, 3000);
+      connectBackgroundPort();
+      if (!state.bgPort) {
+        clearTimeout(state.embedTrustTimer);
+        state.embedTrustResolve = null;
+        resolve(false);
+      }
+    });
   }
 
   async function requestCurrentActiveTab() {

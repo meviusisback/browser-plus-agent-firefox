@@ -1,8 +1,8 @@
 /**
- * Build the Chrome Web Store / GitHub release ZIP with no dependencies.
+ * Build the Firefox release XPI (standard ZIP container) with no dependencies.
  *
- * Runtime files only (no scripts, docs or opencode skill). The ZIP is written
- * by hand using zlib deflate + CRC32.
+ * Runtime files only (no scripts, tests, docs, opencode skill or git metadata).
+ * The archive is written by hand using zlib deflate + CRC32.
  *
  * Usage: node scripts/package.mjs
  */
@@ -16,7 +16,7 @@ import { crc32 } from "./lib/crc32.mjs";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_DIR = join(ROOT, "dist");
 
-/** Everything Chrome needs at runtime. */
+/** Everything Firefox needs at runtime. */
 const INCLUDE = [
   "manifest.json",
   "rules.json",
@@ -66,9 +66,9 @@ const entries = files.map((absolute) => ({
 const zip = buildZip(entries);
 mkdirSync(DIST_DIR, { recursive: true });
 
-const output = join(DIST_DIR, `browse-plus-agent-${manifest.version}.zip`);
+const output = join(DIST_DIR, `browser-plus-agent-firefox-${manifest.version}.xpi`);
 writeFileSync(output, zip);
-console.log(`wrote dist/browse-plus-agent-${manifest.version}.zip (${zip.length} bytes, ${entries.length} files)`);
+console.log(`wrote dist/browser-plus-agent-firefox-${manifest.version}.xpi (${zip.length} bytes, ${entries.length} files)`);
 
 // ---------------------------------------------------------------------------
 // Minimal ZIP writer (deflate, UTF-8 names, no ZIP64)

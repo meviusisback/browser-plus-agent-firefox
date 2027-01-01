@@ -31,6 +31,7 @@ import {
   DEFAULTS,
   USER_PROFILE_KEY,
   formatTag,
+  isFirefoxExtensionRuntime,
   isPlaintextRemoteUrl,
   normalizeOllamaNumCtx,
   normalizeT3Url,
@@ -209,7 +210,10 @@ function makeOptionsChrome({ local, permissions, syncWrites = [], localWrites = 
 
 describe("L7 options page refuses to persist secrets when storage access cannot be locked", () => {
   const load = (chrome) =>
-    loadFunctions(OPTIONS, ["ensureSecretsStorageAccess", "writeSecretsLocal"], { chrome });
+    loadFunctions(OPTIONS, ["ensureSecretsStorageAccess", "writeSecretsLocal"], {
+      chrome,
+      isFirefoxExtensionRuntime,
+    });
 
   it("writes secrets when TRUSTED_CONTEXTS access is enforced", async () => {
     const { area, writes } = makeStorageStub();
@@ -272,7 +276,8 @@ describe("L7 options page refuses to persist secrets when storage access cannot 
 });
 
 describe("L7 background records a failed storage access lock instead of ignoring it", () => {
-  const load = (chrome) => loadFunctions(BACKGROUND, ["checkTrustedStorageAccess"], { chrome });
+  const load = (chrome) =>
+    loadFunctions(BACKGROUND, ["checkTrustedStorageAccess"], { chrome, isFirefoxExtensionRuntime });
 
   it("reports ok when the access level is enforced", async () => {
     const { area } = makeStorageStub();
@@ -362,6 +367,7 @@ describe("L7 options page surfaces the failure and skips the write on save", () 
       ],
       {
         chrome,
+        isFirefoxExtensionRuntime,
         ui: {
           openaiBaseUrl: { value: "https://api.example.test/v1" },
           openaiKey: { value: "sk-live-123" },
@@ -771,6 +777,7 @@ describe("L3 options save aborts when the host permission is denied", () => {
     };
     const functions = loadFunctions(OPTIONS, ["ensureSecretsStorageAccess", "writeSecretsLocal", "onSave"], {
       chrome,
+      isFirefoxExtensionRuntime,
       ui,
       ensureOriginPermission,
       settings: { ...DEFAULTS },
@@ -841,6 +848,7 @@ describe("L3 options save aborts when the host permission is denied", () => {
 
     const { onSaveApiKeys } = loadFunctions(OPTIONS, ["ensureSecretsStorageAccess", "writeSecretsLocal", "onSaveApiKeys"], {
       chrome,
+      isFirefoxExtensionRuntime,
       ui,
       ensureOriginPermission: async () => false,
       settings: { ...DEFAULTS },
@@ -878,6 +886,7 @@ describe("L3 options save aborts when the host permission is denied", () => {
 
     const { onSaveApiKeys } = loadFunctions(OPTIONS, ["ensureSecretsStorageAccess", "writeSecretsLocal", "onSaveApiKeys"], {
       chrome,
+      isFirefoxExtensionRuntime,
       ui,
       ensureOriginPermission: async () => true,
       settings: { ...DEFAULTS },
@@ -1092,6 +1101,7 @@ describe("round-1 provider wiring and bridge calls", () => {
       wrapUntrustedPageSnapshot: (text) => String(text),
       getBoundSessionId: () => "",
       getAgentProfile: () => "",
+      isFirefoxExtensionRuntime,
       resolveEffectiveBrowserControlProvider,
       shouldIncludeOpenCodeMcpHint,
       buildPromptWithProviderInstruction,
@@ -1595,6 +1605,8 @@ describe("Ardia UI visibility outside vs inside Ardia", () => {
       ], {
         ui,
         state,
+        chrome: { runtime: {} },
+        isFirefoxExtensionRuntime,
         resolveEffectiveBrowserControlProvider,
         shouldShowBrowseChip,
         getEffectiveActiveAgentId: () => "opencode",

@@ -534,7 +534,11 @@ function makeDnrStub({ withSessionRules = true } = {}) {
 describe("I2 embed DNR rule stays minimal and session-scoped", () => {
   function load({ settings, dnr }) {
     return loadFunctions(BACKGROUND, ["syncEmbedDnrRules"], {
-      chrome: { declarativeNetRequest: dnr, runtime: { id: EXT_ID } },
+      chrome: {
+        declarativeNetRequest: dnr,
+        runtime: { id: EXT_ID, getURL: (p = "") => `chrome-extension://${EXT_ID}/${p}` },
+      },
+      getExtensionHost: (runtime) => new URL(runtime.getURL("")).host,
       settings,
       DEFAULTS: { t3Url: "https://app.t3.codes/" },
       EMBED_DNR_RULE_ID,
@@ -616,6 +620,6 @@ describe("I2 embed DNR rule stays minimal and session-scoped", () => {
   it("documents the Chrome MV3 modifyHeaders limitation next to the rule", () => {
     assert.match(BACKGROUND, /declarativeNetRequest\.modifyHeaders` can only `set`/);
     assert.match(BACKGROUND, /session-only/);
-    assert.match(BACKGROUND, /initiatorDomains: \[chrome\.runtime\.id\]/);
+    assert.match(BACKGROUND, /initiatorDomains: \[getExtensionHost\(chrome\.runtime\)/);
   });
 });
