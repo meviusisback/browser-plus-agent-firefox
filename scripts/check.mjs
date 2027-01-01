@@ -77,8 +77,25 @@ if (manifest.manifest_version !== 3) manifestErrors.push("manifest_version must 
 if (manifest.browser_specific_settings?.gecko?.id !== "browse-plus-agent@meviusisback.github.io") {
   manifestErrors.push("browser_specific_settings.gecko.id must be browse-plus-agent@meviusisback.github.io");
 }
-if (!manifest.browser_specific_settings?.gecko?.strict_min_version) {
-  manifestErrors.push("browser_specific_settings.gecko.strict_min_version is required");
+if (manifest.browser_specific_settings?.gecko?.strict_min_version !== "140.0") {
+  manifestErrors.push(
+    'browser_specific_settings.gecko.strict_min_version must be "140.0" (Firefox 140+ required for data_collection_permissions)',
+  );
+}
+const dataCollectionPermissions = manifest.browser_specific_settings?.gecko?.data_collection_permissions;
+if (
+  !dataCollectionPermissions ||
+  typeof dataCollectionPermissions !== "object" ||
+  Array.isArray(dataCollectionPermissions) ||
+  !Array.isArray(dataCollectionPermissions.required) ||
+  dataCollectionPermissions.required.length !== 1 ||
+  dataCollectionPermissions.required[0] !== "none" ||
+  (dataCollectionPermissions.optional !== undefined &&
+    (!Array.isArray(dataCollectionPermissions.optional) || dataCollectionPermissions.optional.length > 0))
+) {
+  manifestErrors.push(
+    'browser_specific_settings.gecko.data_collection_permissions must declare {"required":["none"]} with no optional data collection',
+  );
 }
 if (!Array.isArray(manifest.background?.scripts) || !manifest.background.scripts.includes("background.js")) {
   manifestErrors.push("background.scripts must include background.js");

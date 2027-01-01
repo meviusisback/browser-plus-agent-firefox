@@ -169,7 +169,7 @@ describe("Firefox MV3 manifest structure", () => {
   it("is a Firefox MV3 sidebar_action manifest with a gecko id", () => {
     assert.equal(manifest.manifest_version, 3);
     assert.equal(manifest.browser_specific_settings?.gecko?.id, GECKO_ID);
-    assert.equal(manifest.browser_specific_settings?.gecko?.strict_min_version, "128.0");
+    assert.equal(manifest.browser_specific_settings?.gecko?.strict_min_version, "140.0");
     assert.deepEqual(manifest.background, { scripts: ["background.js"], type: "module" });
     assert.equal(manifest.sidebar_action?.default_panel, "sidepanel.html");
     assert.equal(manifest.sidebar_action?.default_title, "Browse Plus Agent");
@@ -178,6 +178,12 @@ describe("Firefox MV3 manifest structure", () => {
       "48": "icons/icon48.png",
       "128": "icons/icon128.png",
     });
+  });
+
+  it("declares no developer-side data collection for AMO", () => {
+    const gecko = manifest.browser_specific_settings?.gecko;
+    assert.equal(gecko?.strict_min_version, "140.0");
+    assert.deepEqual(gecko?.data_collection_permissions, { required: ["none"] });
   });
 
   it("has no Chromium-only fields and zero static content scripts", () => {
