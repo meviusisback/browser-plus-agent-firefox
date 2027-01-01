@@ -2,23 +2,22 @@
  * Firefox port regression tests:
  *
  *  1. Firefox MV3 manifest structure & invariants.
- *  2. Bridge origin allowlist (moz-extension://<uuid>, chrome-extension://<id>,
- *     comma-separated BPA_ALLOWED_EXTENSION_ID, invalid origin rejection).
- *  3. storage.local.setAccessLevel behavior (Chrome fail-closed, Firefox
- *     allowed when unavailable, invoked when available).
+ *  2. Bridge origin allowlist (strictly Firefox moz-extension://<uuid>,
+ *     default-deny, chrome-extension:// rejection even under allow-any).
+ *  3. storage.local.setAccessLevel opportunistic behavior on Gecko.
  *  4. background.js action click -> sidebarAction.toggle(), commands ->
  *     synchronous sidebarAction.open() before any await, DNR UUID host.
  *  5. Firefox embed trust handshake without ancestorOrigins.
  *  6. discovery-helpers.mjs Firefox/BiDi/WebExtension relay parsing.
- *  7. sidepanel.js Browse prompt hint + pill states, Ardia suppressed on
- *     moz-extension:, and Firefox host_permissions grant UX.
+ *  7. sidepanel.js Firefox Browse prompt hint + pill states, Firefox-only
+ *     pairing, and host_permissions grant UX.
  *
  * Usage: node --test scripts/test-firefox-port.mjs
  */
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,15 +28,7 @@ import {
   getExtensionBridgeId,
   getExtensionHost,
   getExtensionOrigin,
-  isFirefoxExtensionRuntime,
 } from "../lib/config.js";
-import {
-  buildPromptWithProviderInstruction,
-  detectInsideArdiaForPage,
-  resolveEffectiveBrowserControlProvider,
-  shouldIncludeOpenCodeMcpHint,
-  shouldShowBrowseChip,
-} from "../lib/ardia.js";
 import {
   canonicalExtensionOrigin,
   isAllowedExtensionOrigin,
@@ -237,6 +228,7 @@ describe("bridge origin allowlist", () => {
     "moz-extension://not-a-uuid",
     "chrome-extension://short",
     "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    `chrome-extension://${CHROME_ID}`,
     "chrome-extension://*",
     "moz-extension://*",
     "",
@@ -253,53 +245,48 @@ describe("bridge origin allowlist", () => {
     }
   });
 
-  it("accepts well-formed Chrome/Firefox origins only with allowAnyOrigin opt-out, rejecting invalid origins", () => {
+  it("accepts only well-formed Firefox origins with allowAnyOrigin opt-out; chrome-extension stays rejected", () => {
     const isAllowedOrigin = loadServerIsAllowedOrigin(parseAllowedExtensionOrigins(""), true);
     assert.equal(isAllowedOrigin(`moz-extension://${UUID}`), true);
-    assert.equal(isAllowedOrigin(`chrome-extension://${CHROME_ID}`), true);
+    assert.equal(isAllowedOrigin(`chrome-extension://${CHROME_ID}`), false);
     for (const bad of INVALID_ORIGINS) {
       assert.equal(isAllowedOrigin(bad), false, `${String(bad)} must be rejected`);
     }
     // Pinned origins still restrict even if allowAnyOrigin is set.
-    const pinned = loadServerIsAllowedOrigin(parseAllowedExtensionOrigins(CHROME_ID), true);
-    assert.equal(pinned(`chrome-extension://${CHROME_ID}`), true);
-    assert.equal(pinned(`moz-extension://${UUID}`), false);
+    const pinned = loadServerIsAllowedOrigin(parseAllowedExtensionOrigins(UUID), true);
+    assert.equal(pinned(`moz-extension://${UUID}`), true);
+    assert.equal(pinned(`chrome-extension://${CHROME_ID}`), false);
+    assert.equal(pinned("moz-extension://aaaabbbb-cccc-4ddd-8eee-ffff00001111"), false);
   });
 
-  it("parses comma-separated BPA_ALLOWED_EXTENSION_ID entries (IDs, UUID hosts, full origins)", () => {
+  it("parses comma-separated BPA_ALLOWED_EXTENSION_ID entries (UUID hosts and full moz origins only)", () => {
     const others = "ponmlkjihgfedcbaponmlkjihgfedcba";
     const otherUuid = "aaaabbbb-cccc-4ddd-8eee-ffff00001111";
     const raw = ` ${CHROME_ID}, ${UUID} , chrome-extension://${others}, moz-extension://${otherUuid}/ , junk, https://evil.example `;
     const origins = parseAllowedExtensionOrigins(raw);
-    assert.deepEqual(origins, [
-      `chrome-extension://${CHROME_ID}`,
-      `moz-extension://${UUID}`,
-      `chrome-extension://${others}`,
-      `moz-extension://${otherUuid}`,
-    ]);
+    assert.deepEqual(origins, [`moz-extension://${UUID}`, `moz-extension://${otherUuid}`]);
     const isAllowedOrigin = loadServerIsAllowedOrigin(origins);
-    assert.equal(isAllowedOrigin(`chrome-extension://${CHROME_ID}`), true);
+    assert.equal(isAllowedOrigin(`chrome-extension://${CHROME_ID}`), false);
     assert.equal(isAllowedOrigin(`moz-extension://${UUID}`), true);
     assert.equal(isAllowedOrigin(`moz-extension://${otherUuid.toUpperCase()}`), true);
-    assert.equal(isAllowedOrigin(`chrome-extension://${others}`), true);
-    assert.equal(isAllowedOrigin("chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcbz"), false);
+    assert.equal(isAllowedOrigin(`chrome-extension://${others}`), false);
     assert.equal(isAllowedOrigin(`moz-extension://${otherUuid.replace("aaaa", "bbbb")}`), false);
     assert.equal(isAllowedOrigin("https://evil.example"), false);
   });
 
-  it("canonicalizes extension origins and never emits wildcards", () => {
+  it("canonicalizes Firefox extension origins and never accepts Chromium or wildcards", () => {
     assert.equal(canonicalExtensionOrigin(`moz-extension://${UUID}`), `moz-extension://${UUID}`);
     assert.equal(canonicalExtensionOrigin(`MOZ-EXTENSION://${UUID.toUpperCase()}`), `moz-extension://${UUID}`);
-    assert.equal(canonicalExtensionOrigin(`chrome-extension://${CHROME_ID}`), `chrome-extension://${CHROME_ID}`);
+    assert.equal(canonicalExtensionOrigin(`chrome-extension://${CHROME_ID}`), null);
     assert.equal(canonicalExtensionOrigin(`moz-extension://${UUID}/`), null);
     assert.equal(canonicalExtensionOrigin("chrome-extension://*"), null);
   });
 
-    it("bridge route handles moz-extension browser-context cleanly and pins origins in source", () => {
-      assert.match(SERVER, /if \(\/\^moz-extension:\\\/\\\/\/i\.test\(requestOrigin\)\) \{\s*sendJson\(req, res, 200, \{ ok: true, insideArdia: false \}\);/);
-      assert.match(SERVER, /parseAllowedExtensionOrigins\(ALLOWED_EXTENSION_ID\)/);
-      assert.match(SERVER, /allowAnyOrigin: ALLOW_ANY_EXTENSION_ORIGIN/);
-    });
+  it("bridge source pins Firefox origins and exposes no Ardia routes", () => {
+    assert.match(SERVER, /parseAllowedExtensionOrigins\(ALLOWED_EXTENSION_ID\)/);
+    assert.match(SERVER, /allowAnyOrigin: ALLOW_ANY_EXTENSION_ORIGIN/);
+    assert.doesNotMatch(SERVER, /\/api\/ardia/);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -331,57 +318,31 @@ describe("storage.local.setAccessLevel Firefox runtime gate", () => {
   }
 
   const loadBackgroundCheck = (chrome) =>
-    loadFunctions(BACKGROUND, ["checkTrustedStorageAccess"], { chrome, isFirefoxExtensionRuntime })
-      .checkTrustedStorageAccess;
+    loadFunctions(BACKGROUND, ["checkTrustedStorageAccess"], { chrome }).checkTrustedStorageAccess;
   const loadOptionsCheck = (chrome) =>
-    loadFunctions(OPTIONS, ["ensureSecretsStorageAccess"], { chrome, isFirefoxExtensionRuntime })
-      .ensureSecretsStorageAccess;
+    loadFunctions(OPTIONS, ["ensureSecretsStorageAccess"], { chrome }).ensureSecretsStorageAccess;
 
   for (const [label, loader] of [
     ["background", loadBackgroundCheck],
     ["options", loadOptionsCheck],
   ]) {
-    it(`${label}: fails closed on chrome-extension: when setAccessLevel is missing or throws`, async () => {
-      const missing = makeChrome({ prefix: CHROME_PREFIX, id: CHROME_ID, setAccessLevel: undefined });
-      const missingState = await loader(missing.chrome)();
-      assert.equal(missingState.ok, false, "Chrome must fail closed without setAccessLevel");
-
-      const rejects = makeChrome({ prefix: CHROME_PREFIX, id: CHROME_ID, setAccessLevel: "throw" });
-      const rejectsState = await loader(rejects.chrome)();
-      assert.equal(rejectsState.ok, false, "Chrome must fail closed when setAccessLevel rejects");
-      assert.equal(rejects.calls.length, 1);
-    });
-
-    it(`${label}: allows secrets on moz-extension: when setAccessLevel is unavailable`, async () => {
+    it(`${label}: allows secrets when setAccessLevel is unavailable (Gecko)`, async () => {
       const firefox = makeChrome({ prefix: MOZ_PREFIX, id: GECKO_ID, setAccessLevel: undefined });
       const state = await loader(firefox.chrome)();
       assert.equal(state.ok, true, state.error);
     });
 
-    it(`${label}: invokes setAccessLevel and verifies it whenever available (Chrome and Firefox)`, async () => {
-      for (const runtime of [
-        { prefix: MOZ_PREFIX, id: GECKO_ID },
-        { prefix: CHROME_PREFIX, id: CHROME_ID },
-      ]) {
-        const stub = makeChrome({
-          ...runtime,
-          setAccessLevel: true,
-          getAccessLevel: async () => "TRUSTED_CONTEXTS",
-        });
-        const state = await loader(stub.chrome)();
-        assert.equal(state.ok, true, state.error);
-        assert.equal(stub.calls.length, 1);
-        assert.deepEqual(stub.calls[0], { accessLevel: "TRUSTED_CONTEXTS" });
-      }
+    it(`${label}: calls setAccessLevel opportunistically when available`, async () => {
+      const stub = makeChrome({ prefix: MOZ_PREFIX, id: GECKO_ID, setAccessLevel: true });
+      const state = await loader(stub.chrome)();
+      assert.equal(state.ok, true, state.error);
+      assert.equal(stub.calls.length, 1);
+      assert.deepEqual(stub.calls[0], { accessLevel: "TRUSTED_CONTEXTS" });
 
-      const wrongLevel = makeChrome({
-        prefix: MOZ_PREFIX,
-        id: GECKO_ID,
-        setAccessLevel: true,
-        getAccessLevel: async () => "TRUSTED_AND_UNTRUSTED_CONTEXTS",
-      });
-      const state = await loader(wrongLevel.chrome)();
-      assert.equal(state.ok, false, "a silent access-level downgrade must fail closed");
+      const rejects = makeChrome({ prefix: MOZ_PREFIX, id: GECKO_ID, setAccessLevel: "throw" });
+      const rejectsState = await loader(rejects.chrome)();
+      assert.equal(rejectsState.ok, false, "a failing future setAccessLevel must fail closed");
+      assert.equal(rejects.calls.length, 1);
     });
   }
 });
@@ -419,7 +380,6 @@ describe("background.js Firefox sidebar and DNR wiring", () => {
     };
     try {
       const chrome = {
-        sidePanel: { open: () => events.push("sidePanel.open") },
         storage: { session: { set: async () => {} } },
         runtime: { sendMessage: async () => {} },
       };
@@ -438,7 +398,6 @@ describe("background.js Firefox sidebar and DNR wiring", () => {
 
       handleCommand("focus-sidebar", { windowId: 7 });
       assert.equal(events[0], "sidebarAction.open", "sidebarAction.open must run first");
-      assert.ok(!events.includes("sidePanel.open"), "Chromium fallback must not run when sidebarAction exists");
 
       events.length = 0;
       handleCommand("capture-screenshot", { windowId: 7, id: 3 });
@@ -447,24 +406,6 @@ describe("background.js Firefox sidebar and DNR wiring", () => {
     } finally {
       if (previous === undefined) delete globalThis.browser;
       else globalThis.browser = previous;
-    }
-  });
-
-  it("falls back to chrome.sidePanel.open when browser.sidebarAction is absent", () => {
-    const previous = globalThis.browser;
-    delete globalThis.browser;
-    try {
-      const calls = [];
-      const chrome = { sidePanel: { open: (options) => calls.push(options) } };
-      const { openSidebarFromUserGesture } = loadFunctions(
-        BACKGROUND,
-        ["openSidebarFromUserGesture"],
-        { chrome },
-      );
-      openSidebarFromUserGesture({ windowId: 11 });
-      assert.deepEqual(calls, [{ windowId: 11 }]);
-    } finally {
-      if (previous !== undefined) globalThis.browser = previous;
     }
   });
 
@@ -495,11 +436,9 @@ describe("background.js Firefox sidebar and DNR wiring", () => {
     assert.equal(rule.condition.urlFilter, `|${T3_ORIGIN}/`);
     assert.deepEqual(rule.condition.resourceTypes, ["sub_frame"]);
 
-    assert.equal(isFirefoxExtensionRuntime({ getURL: () => MOZ_PREFIX }), true);
     assert.equal(getExtensionHost({ getURL: () => MOZ_PREFIX }), UUID);
     assert.equal(getExtensionOrigin({ getURL: () => MOZ_PREFIX }), `moz-extension://${UUID}`);
     assert.equal(getExtensionBridgeId({ id: GECKO_ID, getURL: () => MOZ_PREFIX }), UUID);
-    assert.equal(getExtensionBridgeId({ id: CHROME_ID, getURL: () => CHROME_PREFIX }), CHROME_ID);
     assert.equal(getExtensionOrigin({ runtime: null }), "");
   });
 });
@@ -548,7 +487,7 @@ describe("Firefox embed trust handshake", () => {
     const { handleEmbedContentConnect } = loadFunctions(
       BACKGROUND,
       ["configuredT3Origin", "isTrustedEmbedContentSender", "isTrustedFirefoxEmbedPortSender", "handleEmbedContentConnect"],
-      { chrome, settings, DEFAULTS, embedContentPorts, isFirefoxExtensionRuntime },
+      { chrome, settings, DEFAULTS, embedContentPorts },
     );
     const makePort = (sender) => {
       const messages = [];
@@ -596,59 +535,33 @@ describe("Firefox embed trust handshake", () => {
     assert.equal(topFramePort.disconnected, true);
   });
 
-  it("content.js gates trust on frame shape when ancestorOrigins is unavailable", () => {
-    const load = ({
-      self,
-      top,
-      parent,
-      ancestorOrigins,
-      origin = T3_ORIGIN,
-      extPrefix = MOZ_PREFIX,
-    }) =>
-      loadFunctions(CONTENT, ["embedOriginMatches", "isFirefoxEmbedPath", "isTrustedSidePanelEmbed"], {
+  it("content.js gates trust on direct sidebar frame shape without ancestorOrigins", () => {
+    const load = ({ self, top, parent, origin = T3_ORIGIN }) =>
+      loadFunctions(CONTENT, ["embedOriginMatches", "isTrustedSidebarEmbed"], {
         DEFAULTS,
         window: {
           self,
           top,
           parent,
-          location: { origin, ancestorOrigins },
+          location: { origin },
         },
-        chrome: { runtime: { getURL: () => extPrefix } },
+        chrome: { runtime: { getURL: () => MOZ_PREFIX } },
       });
 
     const topWin = {};
     const child = {};
-    // Firefox sidebar iframe: direct child, no ancestorOrigins.
-    const firefoxFrame = load({ self: child, top: topWin, parent: topWin, ancestorOrigins: undefined });
-    assert.equal(firefoxFrame.isFirefoxEmbedPath(), true);
-    assert.equal(firefoxFrame.isTrustedSidePanelEmbed(T3_ORIGIN), true);
-    assert.equal(firefoxFrame.isTrustedSidePanelEmbed("http://127.0.0.1:9999"), false);
+    // Firefox sidebar iframe: direct child.
+    const firefoxFrame = load({ self: child, top: topWin, parent: topWin });
+    assert.equal(firefoxFrame.isTrustedSidebarEmbed(T3_ORIGIN), true);
+    assert.equal(firefoxFrame.isTrustedSidebarEmbed("http://127.0.0.1:9999"), false);
 
     // Top frame and nested frames are rejected.
-    const topFrame = load({ self: topWin, top: topWin, parent: topWin, ancestorOrigins: undefined });
-    assert.equal(topFrame.isTrustedSidePanelEmbed(T3_ORIGIN), false);
-    const nested = load({ self: child, top: topWin, parent: {}, ancestorOrigins: undefined });
-    assert.equal(nested.isTrustedSidePanelEmbed(T3_ORIGIN), false);
+    const topFrame = load({ self: topWin, top: topWin, parent: topWin });
+    assert.equal(topFrame.isTrustedSidebarEmbed(T3_ORIGIN), false);
+    const nested = load({ self: child, top: topWin, parent: {} });
+    assert.equal(nested.isTrustedSidebarEmbed(T3_ORIGIN), false);
 
-    // Chromium ancestorOrigins check still applies when present.
-    const chromeFrame = load({
-      self: child,
-      top: topWin,
-      parent: topWin,
-      ancestorOrigins: [CHROME_PREFIX.replace(/\/$/, "")],
-      extPrefix: CHROME_PREFIX,
-    });
-    assert.equal(chromeFrame.isFirefoxEmbedPath(), false);
-    assert.equal(chromeFrame.isTrustedSidePanelEmbed(T3_ORIGIN), true);
-    const badChrome = load({
-      self: child,
-      top: topWin,
-      parent: topWin,
-      ancestorOrigins: ["chrome-extension://someotherid"],
-      extPrefix: CHROME_PREFIX,
-    });
-    assert.equal(badChrome.isTrustedSidePanelEmbed(T3_ORIGIN), false);
-
+    assert.doesNotMatch(CONTENT, /ancestorOrigins/);
     // content.js waits for EMBED_TRUST_OK before activating injection.
     assert.match(CONTENT, /message\?\.type === "EMBED_TRUST_OK"/);
     assert.match(CONTENT, /async function init\(\)[\s\S]*?awaitEmbedTrust\(\)/);
@@ -753,42 +666,25 @@ describe("discovery-helpers Firefox bridge parsing", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. sidepanel Firefox Browse pill, prompt hint, Ardia suppression, grant UX
+// 7. sidepanel.js Firefox Browse pill, prompt hint, grant UX
 // ---------------------------------------------------------------------------
 
 describe("sidepanel.js Firefox awareness", () => {
-  function renderPill(browseStatus, statePatch = {}, runtimePrefix = MOZ_PREFIX) {
+  function renderPill(browseStatus, statePatch = {}) {
     const ui = { browsePill: makeEl({ hidden: true }) };
     const state = {
-      settings: { browserControlProvider: "auto" },
-      insideArdia: false,
-      ardiaStatus: null,
+      settings: { ...DEFAULTS },
       bridgeOnline: true,
       activeTab: { url: "https://docs.example.test/a", title: "Docs", tabId: 1 },
       discoveredAgents: [{ id: "opencode", name: "OpenCode", browseSupport: "mcp", browseConfigured: true }],
       browseStatus,
       ...statePatch,
     };
-    const chrome = {
-      runtime: {
-        id: runtimePrefix === MOZ_PREFIX ? GECKO_ID : CHROME_ID,
-        getURL: () => runtimePrefix,
-        sendMessage: async () => ({ ok: true }),
-      },
-    };
-    const { renderBrowsePill } = loadFunctions(
-      SIDEPANEL,
-      ["getCurrentEffectiveBrowserProvider", "renderBrowsePill"],
-      {
-        ui,
-        state,
-        chrome,
-        isFirefoxExtensionRuntime,
-        resolveEffectiveBrowserControlProvider,
-        shouldShowBrowseChip,
-        getEffectiveActiveAgentId: () => "opencode",
-      },
-    );
+    const { renderBrowsePill } = loadFunctions(SIDEPANEL, ["renderBrowsePill"], {
+      ui,
+      state,
+      getEffectiveActiveAgentId: () => "opencode",
+    });
     renderBrowsePill();
     return ui.browsePill;
   }
@@ -853,11 +749,9 @@ describe("sidepanel.js Firefox awareness", () => {
     }
   });
 
-  async function buildPromptForRuntime(runtimePrefix) {
+  async function buildPrompt() {
     const state = {
       settings: { ...DEFAULTS, conciseMode: false },
-      insideArdia: false,
-      ardiaStatus: null,
       attachTab: false,
       activeTab: null,
       messages: [],
@@ -878,23 +772,9 @@ describe("sidepanel.js Firefox awareness", () => {
       wrapUntrustedPageSnapshot: (text) => String(text),
       getBoundSessionId: () => "",
       getAgentProfile: () => "",
-      isFirefoxExtensionRuntime,
-      resolveEffectiveBrowserControlProvider,
-      shouldIncludeOpenCodeMcpHint,
-      buildPromptWithProviderInstruction,
-      chrome: {
-        runtime: {
-          id: runtimePrefix === MOZ_PREFIX ? GECKO_ID : CHROME_ID,
-          getURL: () => runtimePrefix,
-          sendMessage: async () => ({ ok: true }),
-        },
-      },
+      chrome: { runtime: { sendMessage: async () => ({ ok: true }) } },
     };
-    const { buildOptimizedPrompt } = loadFunctions(
-      SIDEPANEL,
-      ["getCurrentEffectiveBrowserProvider", "buildOptimizedPrompt"],
-      scope,
-    );
+    const { buildOptimizedPrompt } = loadFunctions(SIDEPANEL, ["buildOptimizedPrompt"], scope);
     return buildOptimizedPrompt("Summarize this page", "opencode", {
       attachTab: false,
       includeProfile: false,
@@ -902,57 +782,18 @@ describe("sidepanel.js Firefox awareness", () => {
     });
   }
 
-  it("MCP prompt hint targets firefoxBrowser.id on Firefox runtime only", async () => {
-    const firefoxOutbound = await buildPromptForRuntime(MOZ_PREFIX);
-    const firefoxHint = firefoxOutbound.split("\n").find((line) => line.startsWith("[Browser:"));
-    assert.ok(firefoxHint, "browser hint must be present");
-    assert.match(firefoxHint, /\[Browser: Use the "browse" MCP tools/);
-    assert.ok(firefoxHint.includes('browser: "firefox-1"'), "hint must target firefoxBrowser.id");
-    assert.match(firefoxHint, /Firefox/);
-    assert.doesNotMatch(firefoxHint, /lent tab/, "Firefox hint must not use Chromium add-on lending wording");
-
-    const chromeOutbound = await buildPromptForRuntime(CHROME_PREFIX);
-    const chromeHint = chromeOutbound.split("\n").find((line) => line.startsWith("[Browser:"));
-    assert.ok(chromeHint, "browser hint must be present");
-    assert.match(chromeHint, /lent tab/);
-    assert.doesNotMatch(chromeHint, /on Firefox/i, "Chromium runtime must never be told to operate Firefox");
-    assert.ok(!chromeHint.includes('browser: "firefox-1"'), "Chromium runtime must not target the Firefox browser id");
+  it("MCP prompt hint targets firefoxBrowser.id on Firefox only", async () => {
+    const outbound = await buildPrompt();
+    const hint = outbound.split("\n").find((line) => line.startsWith("[Browser:"));
+    assert.ok(hint, "browser hint must be present");
+    assert.match(hint, /\[Browser: Use the "browse" MCP tools/);
+    assert.ok(hint.includes('browser: "firefox-1"'), "hint must target firefoxBrowser.id");
+    assert.match(hint, /Firefox/);
+    assert.doesNotMatch(hint, /lent tab/);
   });
 
-  it("Chromium runtime Browse pill does not use Firefox-specific messaging", () => {
-    const chromeOnly = renderPill(
-      {
-        installed: true,
-        extensionConnected: true,
-        firefoxConnected: true,
-        firefoxTransport: "webext",
-        firefoxBrowser: { id: "firefox-webext", name: "Firefox", connected: true },
-        tabs: [{ id: 1, url: "https://docs.example.test/a", lent: true }],
-      },
-      {},
-      CHROME_PREFIX,
-    );
-    assert.equal(chromeOnly.classList.contains("is-ok"), true);
-    assert.doesNotMatch(chromeOnly.dataset.tooltip, /Firefox|add-on/i);
-
-    const noChromeExtension = renderPill(
-      {
-        installed: true,
-        extensionConnected: false,
-        firefoxConnected: true,
-        firefoxTransport: "webext",
-        firefoxBrowser: { id: "firefox-webext", name: "Firefox", connected: true },
-        tabs: [],
-      },
-      {},
-      CHROME_PREFIX,
-    );
-    assert.equal(noChromeExtension.classList.contains("is-err"), true);
-    assert.doesNotMatch(noChromeExtension.dataset.tooltip, /Firefox|browse firefox|add-on/i);
-  });
-
-  it("options Browse Health pairs Firefox-only relays on Firefox runtime only", () => {
-    function renderHealth(browse, runtimePrefix = MOZ_PREFIX) {
+  it("options Browse Health pairs Firefox-only relays and never treats a Chrome-only relay as paired", () => {
+    function renderHealth(browse) {
       const ui = {
         chkCliBadge: makeEl(),
         chkCliDetail: makeEl(),
@@ -969,13 +810,6 @@ describe("sidepanel.js Firefox awareness", () => {
       };
       const { renderBrowseHealth } = loadFunctions(OPTIONS, ["renderBrowseHealth"], {
         ui,
-        chrome: {
-          runtime: {
-            id: runtimePrefix === MOZ_PREFIX ? GECKO_ID : CHROME_ID,
-            getURL: () => runtimePrefix,
-          },
-        },
-        isFirefoxExtensionRuntime,
         setTile: (badgeEl, detailEl, kind, badgeText, detailText) => {
           badgeEl.className = `badge${kind ? ` badge-${kind}` : ""}`;
           badgeEl.textContent = badgeText;
@@ -1000,56 +834,23 @@ describe("sidepanel.js Firefox awareness", () => {
       configuredAgents: [{ id: "opencode", name: "OpenCode" }],
     };
 
-    const firefoxUi = renderHealth(healthyFirefoxOnly, MOZ_PREFIX);
+    const firefoxUi = renderHealth(healthyFirefoxOnly);
     assert.equal(firefoxUi.chkExtBadge.className, "badge badge-ok");
     assert.equal(firefoxUi.chkExtBadge.textContent, "Connected");
     assert.equal(firefoxUi.chkFirefoxBadge.className, "badge badge-ok");
     assert.equal(firefoxUi.browseGuide.open, false, "healthy Firefox-only relay collapses the guide");
 
-    const chromiumUi = renderHealth(healthyFirefoxOnly, CHROME_PREFIX);
-    assert.equal(chromiumUi.chkExtBadge.className, "badge badge-warn");
-    assert.equal(chromiumUi.chkExtBadge.textContent, "Not paired");
-    assert.equal(chromiumUi.browseGuide.open, true, "Chromium must not claim Firefox pairing");
-  });
-
-  it("Ardia detection short-circuits to false on moz-extension: with zero bridge POSTs", async () => {
-    const previousChrome = globalThis.chrome;
-    globalThis.chrome = { runtime: { getURL: () => MOZ_PREFIX, id: GECKO_ID } };
-    try {
-      let fetchCalls = 0;
-      const state = {};
-      const inside = await detectInsideArdiaForPage({
-        fetchJson: async () => {
-          fetchCalls += 1;
-          return { ok: true, insideArdia: true };
-        },
-        storageLocal: {
-          get: async () => ({}),
-          set: async () => {},
-          remove: async () => {},
-        },
-        bridgeUrl: DEFAULTS.bridgeUrl,
-        state,
-      });
-      assert.equal(inside, false);
-      assert.equal(fetchCalls, 0, "Firefox must never POST /api/ardia/browser-context");
-      assert.equal(state.insideArdia, false);
-
-      const pill = renderPill(
-        {
-          installed: true,
-          extensionConnected: true,
-          firefoxConnected: true,
-          firefoxTransport: "webext",
-          tabs: [{ id: 1, url: "https://docs.example.test/a", lent: true }],
-        },
-        { insideArdia: false },
-      );
-      assert.equal(pill.hidden, false, "Browse chip stays visible on Firefox");
-    } finally {
-      if (previousChrome === undefined) delete globalThis.chrome;
-      else globalThis.chrome = previousChrome;
-    }
+    const chromeOnlyUi = renderHealth({
+      ...healthyFirefoxOnly,
+      extensionConnected: true,
+      firefoxConnected: false,
+      firefoxTransport: null,
+      firefoxBrowser: null,
+      browsers: [{ id: "chrome", name: "Chrome", connected: true }],
+    });
+    assert.equal(chromeOnlyUi.chkExtBadge.className, "badge badge-warn");
+    assert.equal(chromeOnlyUi.chkExtBadge.textContent, "Not paired");
+    assert.equal(chromeOnlyUi.browseGuide.open, true, "Chrome-only relay must not claim Firefox pairing");
   });
 
   // F6/F7 diagnostics and GET_ACTIVE_TAB trust symmetry
@@ -1107,7 +908,7 @@ describe("sidepanel.js Firefox awareness", () => {
     assert.match(optOut.warns.join("\n"), /pinning is disabled/i);
   });
 
-  it("GET_ACTIVE_TAB embed branch enforces the Firefox sender shape on moz-extension: runtime", () => {
+  it("GET_ACTIVE_TAB embed branch enforces the Firefox sidebar sender shape", () => {
     assert.match(BACKGROUND, /message\?\.type === "GET_ACTIVE_TAB" && isTrustedEmbedSender\(sender\)/);
     const makeSender = (overrides = {}) => ({
       id: GECKO_ID,
@@ -1116,37 +917,24 @@ describe("sidepanel.js Firefox awareness", () => {
       url: `${T3_ORIGIN}/chat/1`,
       ...overrides,
     });
-    const loadTrust = (runtimePrefix) => {
-      const chrome = {
-        runtime: {
-          id: runtimePrefix === MOZ_PREFIX ? GECKO_ID : CHROME_ID,
-          getURL: (p = "") => `${runtimePrefix}${p}`,
-        },
-      };
-      const { isTrustedEmbedSender } = loadFunctions(
-        BACKGROUND,
-        ["configuredT3Origin", "isTrustedEmbedContentSender", "isTrustedFirefoxEmbedPortSender", "isTrustedEmbedSender"],
-        { chrome, settings: { mode: "embed", t3Url: T3_ORIGIN }, DEFAULTS, isFirefoxExtensionRuntime },
-      );
-      return isTrustedEmbedSender;
+    const chrome = {
+      runtime: {
+        id: GECKO_ID,
+        getURL: (p = "") => `${MOZ_PREFIX}${p}`,
+      },
     };
-
-    const firefoxTrusted = loadTrust(MOZ_PREFIX);
-    assert.equal(firefoxTrusted(makeSender()), true, "sidebar iframe sender accepted");
-    assert.equal(firefoxTrusted(makeSender({ tab: { id: 5 } })), false, "webpage tab sender rejected");
-    assert.equal(firefoxTrusted(makeSender({ frameId: 0 })), false, "top frame rejected");
-    assert.equal(firefoxTrusted(makeSender({ origin: "https://evil.example", url: "https://evil.example/" })), false);
-
-    const chromeTrusted = loadTrust(CHROME_PREFIX);
-    const chromeSender = {
-      id: CHROME_ID,
-      origin: T3_ORIGIN,
-      url: `${T3_ORIGIN}/chat/1`,
-      tab: { id: 5 },
-      frameId: 1,
-    };
-    assert.equal(chromeTrusted(chromeSender), true, "Chromium origin check still accepts content script sender");
-    assert.equal(chromeTrusted({ ...chromeSender, origin: "https://evil.example" }), false);
+    const { isTrustedEmbedSender } = loadFunctions(
+      BACKGROUND,
+      ["configuredT3Origin", "isTrustedEmbedContentSender", "isTrustedFirefoxEmbedPortSender", "isTrustedEmbedSender"],
+      { chrome, settings: { mode: "embed", t3Url: T3_ORIGIN }, DEFAULTS },
+    );
+    assert.equal(isTrustedEmbedSender(makeSender()), true, "sidebar iframe sender accepted");
+    assert.equal(isTrustedEmbedSender(makeSender({ tab: { id: 5 } })), false, "webpage tab sender rejected");
+    assert.equal(isTrustedEmbedSender(makeSender({ frameId: 0 })), false, "top frame rejected");
+    assert.equal(
+      isTrustedEmbedSender(makeSender({ origin: "https://evil.example", url: "https://evil.example/" })),
+      false,
+    );
   });
 
   it("Firefox host_permissions grant banner requests loopback origins synchronously and re-probes", async () => {
@@ -1178,7 +966,6 @@ describe("sidepanel.js Firefox awareness", () => {
       {
         chrome,
         ui,
-        isFirefoxExtensionRuntime,
         LOCAL_BRIDGE_ORIGINS,
         toast: () => {},
         updateBridgePermissionBanner: async () => true,
@@ -1204,9 +991,26 @@ describe("sidepanel.js Firefox awareness", () => {
     const envLineSource = OPTIONS.slice(OPTIONS.indexOf("const AGENT_SETUP_PROMPT"), OPTIONS.indexOf("const SYSTEMD_UNIT_TEMPLATE"));
     assert.ok(envLineSource.includes("BPA_ALLOWED_EXTENSION_ID=${EXTENSION_ID}"));
     assert.ok(OPTIONS.includes("getExtensionBridgeId(chrome.runtime)"));
-    // gecko.id must not be used as the bridge allowlist value.
     assert.doesNotMatch(OPTIONS, /BPA_ALLOWED_EXTENSION_ID=\$\{chrome\.runtime\.id\}/);
     assert.doesNotMatch(SIDEPANEL, /BPA_ALLOWED_EXTENSION_ID=\$\{chrome\.runtime\.id\}/);
+  });
+
+  it("runtime extension/bridge code has no Ardia, sidePanel, ancestorOrigins or chrome-extension references", () => {
+    const runtime = [
+      ["background.js", BACKGROUND],
+      ["content.js", CONTENT],
+      ["sidepanel.js", SIDEPANEL],
+      ["options.js", OPTIONS],
+      ["bridge/server.mjs", SERVER],
+    ];
+    for (const [name, source] of runtime) {
+      assert.equal(/\bardi[a]/i.test(source), false, `${name} must not reference Ardia`);
+      assert.doesNotMatch(source, /\/api\/ardia/, `${name} must not expose Ardia routes`);
+      assert.doesNotMatch(source, /sidePanel/, `${name} must not use sidePanel`);
+      assert.doesNotMatch(source, /ancestorOrigins/, `${name} must not use ancestorOrigins`);
+      assert.doesNotMatch(source, /chrome-extension:\/\//, `${name} must not reference chrome-extension://`);
+    }
+    assert.equal(existsSync(new URL("../lib/ardia.js", import.meta.url)), false);
   });
 
   it("documentation and settings recommend the official AMO add-on primary path and BiDi fallback", () => {

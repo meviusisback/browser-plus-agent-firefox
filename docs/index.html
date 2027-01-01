@@ -4,15 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Browse Plus Agent</title>
-  <meta name="description" content="Local AI coding agents in your Chrome or Vivaldi side panel, with the active tab already in the prompt and Browse MCP integration." />
+  <meta name="description" content="Local AI coding agents in your Firefox sidebar, with the active tab already in the prompt and Browse MCP integration." />
   <meta name="theme-color" content="#000000" />
-  <link rel="canonical" href="https://meviusisback.github.io/browser-plus-agent/" />
+  <link rel="canonical" href="https://meviusisback.github.io/browser-plus-agent-firefox/" />
   <link rel="icon" type="image/png" href="assets/icon128.png" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="Browse Plus Agent" />
   <meta property="og:description" content="Your active tab, already in the prompt." />
-  <meta property="og:image" content="https://meviusisback.github.io/browser-plus-agent/assets/icon128.png" />
-  <meta property="og:url" content="https://meviusisback.github.io/browser-plus-agent/" />
+  <meta property="og:image" content="https://meviusisback.github.io/browser-plus-agent-firefox/assets/icon128.png" />
+  <meta property="og:url" content="https://meviusisback.github.io/browser-plus-agent-firefox/" />
   <meta name="twitter:card" content="summary" />
   <script type="application/ld+json">
     {
@@ -20,12 +20,12 @@
       "@type": "SoftwareApplication",
       "name": "Browse Plus Agent",
       "applicationCategory": "BrowserApplication",
-      "operatingSystem": "Chrome, Vivaldi, Chromium",
-      "url": "https://meviusisback.github.io/browser-plus-agent/",
-      "codeRepository": "https://github.com/meviusisback/browser-plus-agent",
+      "operatingSystem": "Firefox",
+      "url": "https://meviusisback.github.io/browser-plus-agent-firefox/",
+      "codeRepository": "https://github.com/meviusisback/browser-plus-agent-firefox",
       "license": "https://opensource.org/licenses/MIT",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
-      "description": "Local AI coding agents in your Chrome or Vivaldi side panel, with the active tab already in the prompt and Browse MCP integration."
+      "description": "Local AI coding agents in your Firefox sidebar, with the active tab already in the prompt and Browse MCP integration."
     }
   </script>
   <link rel="preload" href="assets/fonts/inter-var.woff2" as="font" type="font/woff2" crossorigin />
@@ -47,7 +47,7 @@
       <a href="#security">Privacy</a>
       <a href="#install">Install</a>
     </nav>
-    <a class="nav-cta" href="https://github.com/meviusisback/browser-plus-agent" target="_blank" rel="noopener">
+    <a class="nav-cta" href="https://github.com/meviusisback/browser-plus-agent-firefox" target="_blank" rel="noopener">
       GitHub
       <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 12 12 4M6 4h6v6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </a>
@@ -61,7 +61,7 @@
 
       <p class="eyebrow hero-eyebrow" data-reveal>
         <span class="status-dot" aria-hidden="true"></span>
-        Chrome &amp; Vivaldi side panel
+        Firefox 140+ sidebar
       </p>
 
       <h1 class="hero-title" data-reveal style="--d:.06s">
@@ -76,7 +76,7 @@
 
       <div class="hero-actions" data-reveal style="--d:.18s">
         <a class="btn btn-primary" href="#install">Get started</a>
-        <a class="btn btn-ghost" href="https://github.com/meviusisback/browser-plus-agent" target="_blank" rel="noopener">
+        <a class="btn btn-ghost" href="https://github.com/meviusisback/browser-plus-agent-firefox" target="_blank" rel="noopener">
           View on GitHub
           <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 12 12 4M6 4h6v6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </a>
@@ -286,7 +286,7 @@
               <span class="step-num">01</span>
               <div>
                 <h3>Load unpacked</h3>
-                <p>Open <code>chrome://extensions</code>, enable Developer mode, and choose <strong>Load unpacked</strong> from this repository.</p>
+                <p>Open <code>about:debugging#/runtime/this-firefox</code>, choose <strong>Load Temporary Add-on…</strong>, and select <code>manifest.json</code> from this repository (or install the packaged <code>.xpi</code> from <code>about:addons</code>).</p>
               </div>
             </li>
             <li class="step" data-reveal style="--d:.05s">
@@ -321,13 +321,13 @@ cat ~/.config/browse-plus-agent/bridge.token</code></pre>
         </div>
 
         <div class="install-actions" data-reveal>
-          <a class="btn btn-primary" href="https://github.com/meviusisback/browser-plus-agent" target="_blank" rel="noopener">Get the code</a>
-          <a class="btn btn-ghost" href="https://github.com/meviusisback/browser-plus-agent#readme" target="_blank" rel="noopener">
+          <a class="btn btn-primary" href="https://github.com/meviusisback/browser-plus-agent-firefox" target="_blank" rel="noopener">Get the code</a>
+          <a class="btn btn-ghost" href="https://github.com/meviusisback/browser-plus-agent-firefox#readme" target="_blank" rel="noopener">
             Setup guide
             <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 12 12 4M6 4h6v6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </a>
         </div>
-        <p class="requirements" data-reveal>Chromium 116+ · Node 18+ for the bridge · T3 Code optional</p>
+        <p class="requirements" data-reveal>Firefox 140+ · Node 18+ for the bridge · T3 Code optional</p>
       </div>
     </section>
 
@@ -341,10 +341,10 @@ cat ~/.config/browse-plus-agent/bridge.token</code></pre>
           Browse Plus Agent
         </a>
         <nav class="footer-links" aria-label="Footer">
-          <a href="https://github.com/meviusisback/browser-plus-agent" target="_blank" rel="noopener">GitHub</a>
-          <a href="https://github.com/meviusisback/browser-plus-agent#readme" target="_blank" rel="noopener">README</a>
-          <a href="https://github.com/meviusisback/browser-plus-agent/issues" target="_blank" rel="noopener">Issues</a>
-          <a href="https://github.com/meviusisback/browser-plus-agent/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>
+          <a href="https://github.com/meviusisback/browser-plus-agent-firefox" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/meviusisback/browser-plus-agent-firefox#readme" target="_blank" rel="noopener">README</a>
+          <a href="https://github.com/meviusisback/browser-plus-agent-firefox/issues" target="_blank" rel="noopener">Issues</a>
+          <a href="https://github.com/meviusisback/browser-plus-agent-firefox/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>
         </nav>
       </div>
       <p class="footer-fine">© 2026 Browse Plus Agent</p>

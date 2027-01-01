@@ -133,7 +133,7 @@
                 <p>Inside the repository folder, run <code>npm run bridge</code> (or clone it first if needed).</p>
                 <div class="step-actions">
                   <button type="button" class="btn btn-tonal btn-sm" data-copy="npm run bridge">Copy <code>npm run bridge</code></button>
-                  <button type="button" class="btn btn-tonal btn-sm" data-copy="git clone https://github.com/meviusisback/browser-plus-agent.git && cd browser-plus-agent && npm run bridge">Copy clone + run</button>
+                  <button type="button" class="btn btn-tonal btn-sm" data-copy="git clone https://github.com/meviusisback/browser-plus-agent-firefox.git && cd browser-plus-agent-firefox && npm run bridge">Copy clone + run</button>
                 </div>
               </div>
             </li>
@@ -342,95 +342,6 @@
             </ol>
           </details>
 
-          <div class="ardia-provider-block" id="ardia-provider" hidden>
-            <div class="section-head ardia-provider-head">
-              <div>
-                <h2>Ardia Provider (Native CLI)</h2>
-                <p class="hint">Use the native <code>ardia</code> command when this extension runs inside Ardia. It works alongside OpenCode Browse; no MCP client or per-agent MCP config is required.</p>
-              </div>
-            </div>
-
-            <div class="ardia-provider-field">
-              <label for="browserControlProvider">Browser control provider</label>
-              <select class="input" id="browserControlProvider">
-                <option value="auto">Auto — Use Ardia CLI inside Ardia browser when Ardia CLI is ready, otherwise OpenCode Browse (default)</option>
-                <option value="ardia">Ardia CLI</option>
-                <option value="opencode">OpenCode Browse</option>
-              </select>
-              <p class="hint" id="browserControlProviderDetail">Effective provider: OpenCode Browse · Ardia browser not detected (needs Ardia CLI ready). Auto = Use Ardia CLI inside Ardia browser when Ardia CLI is ready, otherwise OpenCode Browse (default).</p>
-              <p class="status" id="browserControlProviderStatus" role="status" aria-live="polite"></p>
-            </div>
-
-            <div class="browse-grid" id="ardiaGrid">
-              <div class="check-tile">
-                <span class="badge" id="chkArdiaCliBadge">Checking…</span>
-                <strong>Ardia CLI</strong>
-                <span class="hint" id="chkArdiaCliDetail">Waiting for scan</span>
-              </div>
-              <div class="check-tile">
-                <span class="badge" id="chkArdiaCtlBadge">Checking…</span>
-                <strong>CLI Control &amp; Tabs</strong>
-                <span class="hint" id="chkArdiaCtlDetail">Enable the Ardia Settings toggle</span>
-              </div>
-            </div>
-
-            <div class="ardia-actions">
-              <button type="button" class="btn btn-tonal btn-sm" id="refreshArdiaBtn">Refresh Ardia status</button>
-              <button type="button" class="btn btn-tonal btn-sm" id="focusArdiaTabBtn" disabled>Focus active Ardia tab</button>
-              <button type="button" class="btn btn-tonal btn-sm" id="copyArdiaSnippetBtn">Copy agent snippet</button>
-              <button type="button" class="btn btn-tonal btn-sm" id="copyArdiaCommandsBtn">Copy quick commands</button>
-            </div>
-            <p class="status" id="ardiaActionStatus" role="status" aria-live="polite"></p>
-
-            <div class="ardia-setup-box" id="ardiaSetupBox">
-              <p id="ardiaSetupLine">Open Ardia → Settings and enable “Let the ardia command control Ardia”, then click Refresh status.</p>
-              <button type="button" class="btn btn-tonal btn-sm" id="copyArdiaSetupBtn">Copy setup steps</button>
-            </div>
-
-            <details class="setup-guide" id="ardiaGuide" open>
-              <summary>How to enable native Ardia control (3 steps)</summary>
-              <ol class="steps-list">
-                <li>
-                  <strong>Allow the CLI to control Ardia</strong>: open <em>Ardia → Settings</em> and enable
-                  <strong>“Let the ardia command control Ardia”</strong>. When this toggle is off, <code>ardia</code> exits with status 2 (“Ardia unreachable or disconnected”). Then click <strong>Refresh Ardia status</strong> above (never toggled automatically by the extension).
-                </li>
-                <li>
-                  <strong>Install the Ardia skill for your agents</strong>:
-                  <div class="cmd-row">
-                    <code>ardia skills install</code>
-                    <button type="button" class="btn btn-tonal btn-sm" data-copy="ardia skills install">Copy</button>
-                  </div>
-                </li>
-                <li>
-                  <strong>Use the CLI directly</strong> (tabs, reading, snapshots):
-                  <div class="cmd-row">
-                    <code>ardia tabs --flat --json</code>
-                    <button type="button" class="btn btn-tonal btn-sm" data-copy="ardia tabs --flat --json">Copy</button>
-                  </div>
-                  <div class="cmd-row">
-                    <code>ardia browse here</code>
-                    <button type="button" class="btn btn-tonal btn-sm" data-copy="ardia browse here">Copy</button>
-                  </div>
-                  <div class="cmd-row">
-                    <code>ardia browse read &lt;url&gt;</code>
-                    <button type="button" class="btn btn-tonal btn-sm" data-copy="ardia browse read &lt;url&gt;">Copy</button>
-                  </div>
-                </li>
-              </ol>
-            </details>
-
-            <details class="setup-guide" id="ardiaCopyGuide">
-              <summary>Agent snippet and quick commands</summary>
-              <div class="cmd-row cmd-row-block">
-                <pre id="ardiaSnippetText" class="ardia-snippet"></pre>
-                <button type="button" class="btn btn-tonal btn-sm" id="ardiaCopySnippetInline">Copy agent snippet</button>
-              </div>
-              <div class="cmd-row cmd-row-block">
-                <pre id="ardiaCommandsText" class="ardia-snippet"></pre>
-                <button type="button" class="btn btn-tonal btn-sm" id="ardiaCopyCommandsInline">Copy quick commands</button>
-              </div>
-            </details>
-          </div>
         </section>
       </div>
 
@@ -669,7 +580,7 @@
             <label for="bridgeToken">Local Bridge Token</label>
             <input class="input input-mono" type="password" id="bridgeToken" name="bridgeToken" placeholder="Paste token from ~/.config/browse-plus-agent/bridge.token" spellcheck="false" autocomplete="off" />
             <p class="hint">Required for bridge auth (<code>~/.config/browse-plus-agent/bridge.token</code>). Stored locally (unencrypted, never synced). <button type="button" class="onboarding-link" id="clearBridgeTokenBtn">Clear token</button></p>
-            <p class="hint">Firefox Gecko isolation note: Gecko does not implement <code>storage.local.setAccessLevel</code>. This extension ships zero static <code>content_scripts</code> and registers <code>content.js</code> only for the exact configured Embedded Web UI origin, so stored secrets stay isolated to extension pages. On Chromium the extension still enforces <code>TRUSTED_CONTEXTS</code> and fails closed.</p>
+            <p class="hint">Firefox Gecko isolation note: Gecko does not implement <code>storage.local.setAccessLevel</code>. This extension ships zero static <code>content_scripts</code> and registers <code>content.js</code> only for the exact configured Embedded Web UI origin, so stored secrets stay isolated to extension pages.</p>
           </div>
 
           <div class="field">
@@ -699,7 +610,7 @@
           <div class="field">
             <label for="opencodeServeUrl">Direct OpenCode Serve URL</label>
             <input class="input input-mono" type="url" id="opencodeServeUrl" name="opencodeServeUrl" placeholder="http://127.0.0.1:4096" spellcheck="false" autocomplete="off" required />
-            <p class="hint">Optional: run <code>opencode serve --cors "<span id="extensionCorsOrigin">moz-extension://&lt;uuid-host&gt;</span>"</code> (or <code>chrome-extension://&lt;your-ext-id&gt;</code> on Chromium) for zero-bridge OpenCode.</p>
+            <p class="hint">Optional: run <code>opencode serve --cors "<span id="extensionCorsOrigin">moz-extension://&lt;uuid-host&gt;</span>"</code> for zero-bridge OpenCode.</p>
           </div>
 
           <div class="field">

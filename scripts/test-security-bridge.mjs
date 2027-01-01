@@ -39,9 +39,8 @@ const binDir = path.join(homeDir, ".local", "bin");
 const CLI_LOG = path.join(tmpRoot, "cli-invocations.jsonl");
 const BROWSE_MARKER = path.join(tmpRoot, "browse-spawned.marker");
 
-/** 32 chars in Chrome's extension-id alphabet (a-p). */
-const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
-const OTHER_EXTENSION_ID = "ponmlkjihgfedcbaponmlkjihgfedcba";
+const EXTENSION_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const OTHER_EXTENSION_ID = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -101,20 +100,6 @@ process.stdin.on("end", () => {
 });
 `;
 }
-
-/** Stub `ardia`: answers tabs JSON so discovery stays hermetic and never needs Ardia. */
-const FAKE_ARDIA = `#!/usr/bin/env node
-const args = process.argv.slice(2);
-if (args[0] === "tabs" && args.includes("--flat")) {
-  process.stdout.write("[]\\n");
-  process.exit(0);
-}
-if (args[0] === "tabs" && args[1] === "activate") {
-  process.stdout.write(JSON.stringify({ ok: true, applied: 1 }));
-  process.exit(0);
-}
-process.exit(0);
-`;
 
 /** Stub `browse`: answers with empty status JSON so discovery never shells out. */
 const FAKE_BROWSE = `#!/usr/bin/env node
@@ -209,7 +194,7 @@ async function startBridge({ env = {}, tokenFile } = {}) {
 }
 
 /** POST /api/chat and return the parsed SSE events plus the raw body. */
-async function chat(bridge, body, origin = `chrome-extension://${EXTENSION_ID}`) {
+async function chat(bridge, body, origin = `moz-extension://${EXTENSION_ID}`) {
   const res = await fetch(`http://127.0.0.1:${bridge.port}/api/chat`, {
     method: "POST",
     headers: { ...authHeaders(bridge.token, origin), "content-type": "application/json" },
@@ -222,7 +207,6 @@ async function chat(bridge, body, origin = `chrome-extension://${EXTENSION_ID}`)
 before(() => {
   mkdirSync(binDir, { recursive: true });
   writeBin("browse", FAKE_BROWSE);
-  writeBin("ardia", FAKE_ARDIA);
   for (const name of CLIS) writeBin(name, stubCliSource(name));
 });
 
@@ -493,7 +477,7 @@ describe("AC-2 extension origin pinning is the default", () => {
     });
 
     it("fails closed and still rejects extension origins", async () => {
-      const res = await discover(bridge, `chrome-extension://${EXTENSION_ID}`);
+      const res = await discover(bridge, `moz-extension://${EXTENSION_ID}`);
       assert.equal(res.status, 403);
     });
   });
@@ -510,20 +494,25 @@ describe("AC-2 extension origin pinning is the default", () => {
       await bridge.stop();
     });
 
-    it("accepts exactly the pinned extension origin", async () => {
-      const res = await discover(bridge, `chrome-extension://${EXTENSION_ID}`);
+    it("accepts exactly the pinned Firefox extension origin", async () => {
+      const res = await discover(bridge, `moz-extension://${EXTENSION_ID}`);
       assert.equal(res.status, 200);
       const body = await res.json();
       assert.equal(body.ok, true);
     });
 
-    it("rejects any other extension origin", async () => {
-      const res = await discover(bridge, `chrome-extension://${OTHER_EXTENSION_ID}`);
+    it("rejects any other Firefox extension origin", async () => {
+      const res = await discover(bridge, `moz-extension://${OTHER_EXTENSION_ID}`);
+      assert.equal(res.status, 403);
+    });
+
+    it("rejects Chromium chrome-extension origins even when a Firefox origin is pinned", async () => {
+      const res = await discover(bridge, `chrome-extension://${"a".repeat(32)}`);
       assert.equal(res.status, 403);
     });
 
     it("advertises the pinned origin in the startup log", async () => {
-      const said = await waitFor(() => bridge.log().includes(`chrome-extension://${EXTENSION_ID}`), {
+      const said = await waitFor(() => bridge.log().includes(`moz-extension://${EXTENSION_ID}`), {
         timeoutMs: 5000,
       });
       assert.ok(said, `startup log does not mention the pinned origin:\n${bridge.log()}`);
@@ -548,14 +537,21 @@ describe("AC-2 extension origin pinning is the default", () => {
         await bridge.stop();
       });
 
-      it("accepts any well-formed chrome-extension:// or moz-extension:// origin", async () => {
+      it("accepts any well-formed Firefox moz-extension:// origin and rejects chrome-extension://", async () => {
         for (const origin of [
-          `chrome-extension://${EXTENSION_ID}`,
-          `chrome-extension://${OTHER_EXTENSION_ID}`,
+          `moz-extension://${EXTENSION_ID}`,
+          `moz-extension://${OTHER_EXTENSION_ID}`,
           "moz-extension://1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
         ]) {
           const res = await discover(bridge, origin);
           assert.equal(res.status, 200, `origin ${origin} should be accepted when opted out`);
+        }
+        for (const origin of [
+          `chrome-extension://${"a".repeat(32)}`,
+          `chrome-extension://${"b".repeat(32)}`,
+        ]) {
+          const res = await discover(bridge, origin);
+          assert.equal(res.status, 403, `origin ${origin} must stay rejected even when opted out`);
         }
       });
 

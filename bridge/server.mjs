@@ -2,7 +2,7 @@
  * Browse Plus Agent - Local Multi-Agent & Auto-Discovery Bridge.
  *
  * Zero-dependency Node.js HTTP/SSE server bound strictly to 127.0.0.1.
- * Enables the Chrome/Vivaldi extension to:
+ * Enables the Firefox extension to:
  *   1. Auto-discover installed AI agents (OpenCode, Hermes, Pi, OMP, Claude,
  *      Codex, Gemini, Ollama, T3 Code, Orca) and their MCP/Browse status.
  *   2. Check whether `browse` is installed, running, and paired with the
@@ -12,7 +12,7 @@
  *
  * Usage:
  *   npm run bridge
- *   PORT=4773 node bridge/server.mjs
+ *   BPA_PORT=4773 node bridge/server.mjs
  */
 
 import http from "node:http";
@@ -56,17 +56,13 @@ import {
 } from "./origin-allowlist.mjs";
 import {
   boundedExecAsync,
-  createArdiaDiscoverer,
   createFastBrowseDiscoverer,
   createStaleWhileRevalidateCache,
-  findArdiaBinary,
-  isValidArdiaProbeNonce,
-  probeArdiaProfileStorageForNonce,
   terminateBoundedExecChildren,
 } from "./discovery-helpers.mjs";
 
 const HOST = "127.0.0.1";
-const PORT = Number(process.env.PORT || process.env.BPA_BRIDGE_PORT || 4773);
+const PORT = Number(process.env.BPA_PORT || process.env.PORT || process.env.BPA_BRIDGE_PORT || 4773);
 const HOME = os.homedir();
 const ALLOWED_EXTENSION_ID = String(process.env.BPA_ALLOWED_EXTENSION_ID || "").trim();
 const ALLOWED_EXTENSION_ORIGINS = parseAllowedExtensionOrigins(ALLOWED_EXTENSION_ID);
@@ -389,19 +385,6 @@ const browseDiscoverer = createFastBrowseDiscoverer({
   findBinary,
   execAsync,
   setupTtlMs: 5 * 60 * 1000,
-});
-
-/**
- * Native Ardia CLI provider (no MCP). Status is cached for 10s so the 1-4s
- * side-panel poll does not spawn `ardia tabs --flat --json` on every poll.
- */
-const ardiaDiscoverer = createArdiaDiscoverer({
-  findBinary: () => findArdiaBinary({ env: RUNTIME_ENV, home: HOME }),
-  execAsync,
-  ttlMs: 10 * 1000,
-  minForceIntervalMs: 2000,
-  timeoutMs: 2000,
-  activateTimeoutMs: 5000,
 });
 
 const discoveryCache = createStaleWhileRevalidateCache({
@@ -1199,7 +1182,6 @@ async function discoverOpenCodeAgents(opencodeServerUp = false) {
 async function discoverAll() {
   const [
     browse,
-    ardia,
     ollamaProbe,
     llamaCppProbe,
     t3Probe,
@@ -1213,7 +1195,6 @@ async function discoverAll() {
     agyAgents,
   ] = await Promise.all([
     discoverBrowse(),
-    ardiaDiscoverer.status(),
     probeHttp(`${OLLAMA_BASE_URL}/api/tags`, 1200),
     probeHttp(`${LLAMACPP_BASE_URL}/v1/models`, 1200),
     probeHttp("http://127.0.0.1:3773/api/auth/session", 1200),
@@ -1367,7 +1348,6 @@ async function discoverAll() {
       platform: process.platform,
     },
     browse,
-    ardia,
     agents,
   };
 }
@@ -2420,71 +2400,6 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === "GET" && url.pathname === "/api/ardia/status") {
-      const force = url.searchParams.get("refresh") === "1";
-      const ardia = force ? await ardiaDiscoverer.refresh() : await ardiaDiscoverer.status();
-      sendJson(req, res, 200, { ok: true, ardia });
-      return;
-    }
-
-    if (req.method === "POST" && url.pathname === "/api/ardia/tabs/activate") {
-      const body = await readJsonBody(req);
-      const tabId = typeof body.tabId === "string" ? body.tabId.trim() : "";
-      if (!tabId) {
-        sendJson(req, res, 400, { ok: false, error: "Missing tabId." });
-        return;
-      }
-      const result = await ardiaDiscoverer.activateTab(tabId, { timeout: 5000 });
-      if (!result.ok) {
-        const status =
-          result.error === "Invalid Ardia tab id."
-            ? 400
-            : result.status === "not-installed"
-              ? 404
-              : 503;
-        sendJson(req, res, status, result);
-        return;
-      }
-      sendJson(req, res, 200, result);
-      return;
-    }
-
-    if (req.method === "POST" && url.pathname === "/api/ardia/browser-context") {
-      // Per-instance proof: the extension page writes a random probe nonce into
-      // its own storage.local, which Chromium persists in the host browser's
-      // profile. Derive the extension id only from the validated Origin header.
-      const requestOrigin = String(req.headers.origin || "");
-      if (!requestOrigin || !isAllowedOrigin(requestOrigin)) {
-        sendJson(req, res, 403, { ok: false, error: "Forbidden origin." });
-        return;
-      }
-      // Firefox moz-extension:// hosts have no Chromium profile storage to scan
-      // and never run inside Ardia: answer cleanly instead of failing.
-      if (/^moz-extension:\/\//i.test(requestOrigin)) {
-        sendJson(req, res, 200, { ok: true, insideArdia: false });
-        return;
-      }
-      const originMatch = /^chrome-extension:\/\/([a-p]{32})$/.exec(requestOrigin);
-      if (!originMatch) {
-        sendJson(req, res, 403, { ok: false, error: "Forbidden origin." });
-        return;
-      }
-      const body = await readJsonBody(req, { maxBytes: 1024 });
-      const nonce = typeof body.nonce === "string" ? body.nonce : "";
-      if (!isValidArdiaProbeNonce(nonce)) {
-        sendJson(req, res, 400, { ok: false, error: "Invalid nonce." });
-        return;
-      }
-      const insideArdia = probeArdiaProfileStorageForNonce({
-        extensionId: originMatch[1],
-        nonce,
-        env: process.env,
-        home: HOME,
-      });
-      sendJson(req, res, 200, { ok: true, insideArdia });
-      return;
-    }
-
     if (req.method === "POST" && url.pathname === "/api/warmup") {
       const body = await readJsonBody(req);
       const status = await warmupAgent(body);
@@ -2493,17 +2408,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/api/browse/status") {
-      // Fast relay poll: HTTP only for Browse; Ardia status is read from fresh TTL
-      // cache only. Expired data falls through to the SWR status path and is only
-      // returned once a fresh (non-expired) snapshot exists, so repeated refresh
-      // failures cannot serve a stale ready snapshot indefinitely.
-      const cachedArdia = ardiaDiscoverer.peek();
-      const [browse] = await Promise.all([
-        browseDiscoverer.discover({ includeCliSetup: false }),
-        cachedArdia ? Promise.resolve(cachedArdia) : ardiaDiscoverer.status(),
-      ]);
-      const ardia = cachedArdia || ardiaDiscoverer.peek();
-      sendJson(req, res, 200, { ok: true, browse, ardia });
+      // Fast relay poll: HTTP only for Browse, no CLI spawn on every tick.
+      const browse = await browseDiscoverer.discover({ includeCliSetup: false });
+      sendJson(req, res, 200, { ok: true, browse });
       return;
     }
 
@@ -2567,29 +2474,29 @@ const server = http.createServer(async (req, res) => {
 
 function logExtensionOriginPolicy() {
   if (ALLOWED_EXTENSION_ORIGINS.length > 0) {
-    console.log(`Allowed extension origin(s) pinned to: ${ALLOWED_EXTENSION_ORIGINS.join(", ")}`);
+    console.log(`Allowed Firefox extension origin(s) pinned to: ${ALLOWED_EXTENSION_ORIGINS.join(", ")}`);
     return;
   }
   if (ALLOWED_EXTENSION_ID) {
     if (ALLOW_ANY_EXTENSION_ORIGIN) {
       console.warn(
-        `WARNING: BPA_ALLOWED_EXTENSION_ID was set to "${ALLOWED_EXTENSION_ID}" but no valid extension origin entries were parsed; pinning is disabled because BPA_ALLOW_ANY_EXTENSION_ORIGIN / BPA_REQUIRE_EXTENSION_ID=0 is set, so any well-formed local Chrome or Firefox extension origin presenting the bearer token is accepted.`,
+        `WARNING: BPA_ALLOWED_EXTENSION_ID was set to "${ALLOWED_EXTENSION_ID}" but no valid extension origin entries were parsed; pinning is disabled because BPA_ALLOW_ANY_EXTENSION_ORIGIN / BPA_REQUIRE_EXTENSION_ID=0 is set, so any well-formed Firefox moz-extension://<uuid> origin presenting the bearer token is accepted (Chromium extension origins are always rejected).`,
       );
     } else {
       console.warn(
-        `WARNING: BPA_ALLOWED_EXTENSION_ID was set to "${ALLOWED_EXTENSION_ID}" but no valid extension origin entries were parsed, so every browser extension origin is rejected. Use comma-separated 32-char Chrome IDs, Firefox moz-extension UUID hosts, or explicit chrome-extension://... / moz-extension://... origins.`,
+        `WARNING: BPA_ALLOWED_EXTENSION_ID was set to "${ALLOWED_EXTENSION_ID}" but no valid extension origin entries were parsed, so every browser extension origin is rejected. Use comma-separated Firefox moz-extension UUID hosts or explicit moz-extension://<uuid> origins (Chromium extension origins are always rejected).`,
       );
     }
     return;
   }
   if (ALLOW_ANY_EXTENSION_ORIGIN) {
     console.warn(
-      `WARNING: origin pinning is disabled (BPA_ALLOW_ANY_EXTENSION_ORIGIN / BPA_REQUIRE_EXTENSION_ID=0); any well-formed local Chrome or Firefox extension origin presenting the bearer token is accepted. Pin your extension origin(s) with BPA_ALLOWED_EXTENSION_ID=<32-char-chrome-id>,<firefox-uuid-host>.`,
+      `WARNING: origin pinning is disabled (BPA_ALLOW_ANY_EXTENSION_ORIGIN / BPA_REQUIRE_EXTENSION_ID=0); any well-formed Firefox moz-extension://<uuid> origin presenting the bearer token is accepted (Chromium extension origins are always rejected). Pin your extension origin with BPA_ALLOWED_EXTENSION_ID=<firefox-uuid-host>.`,
     );
     return;
   }
   console.warn(
-    `WARNING: BPA_ALLOWED_EXTENSION_ID is not set, so every browser extension origin is rejected. Set BPA_ALLOWED_EXTENSION_ID=<32-char-chrome-id>,<firefox-uuid-host> (or explicit full origins) to authorize your installed copy, or set BPA_ALLOW_ANY_EXTENSION_ORIGIN=1 (or BPA_REQUIRE_EXTENSION_ID=0) to accept any well-formed local Chrome or Firefox extension origin.`,
+    `WARNING: BPA_ALLOWED_EXTENSION_ID is not set, so every browser extension origin is rejected. Set BPA_ALLOWED_EXTENSION_ID=<firefox-uuid-host> (or an explicit moz-extension://<uuid> origin) to authorize your installed copy, or set BPA_ALLOW_ANY_EXTENSION_ORIGIN=1 (or BPA_REQUIRE_EXTENSION_ID=0) to accept any well-formed Firefox moz-extension://<uuid> origin.`,
   );
 }
 
@@ -2603,7 +2510,7 @@ server.listen(PORT, HOST, () => {
   }
   logExtensionOriginPolicy();
   console.log(
-    `Endpoints: GET /api/discover, GET /api/ardia/status, POST /api/ardia/tabs/activate, POST /api/ardia/browser-context, POST /api/warmup, POST /api/chat, POST /api/browse/configure`,
+    `Endpoints: GET /api/discover, GET /api/warmup, POST /api/chat, POST /api/browse/configure`,
   );
   // Background warm discovery cache on bridge startup.
   getDiscovery().catch(() => {});

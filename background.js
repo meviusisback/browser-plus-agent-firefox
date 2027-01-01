@@ -23,17 +23,10 @@ import {
   SENSITIVE_AUTOCOMPLETE_SOURCE,
   SENSITIVE_FIELD_NAME_SOURCE,
   SENSITIVE_NUMERIC_CODE_SOURCE,
-  buildBridgeHeaders,
   getExtensionHost,
-  isFirefoxExtensionRuntime,
   isLoopbackUrl,
   isT3Url,
 } from "./lib/config.js";
-import {
-  getActiveArdiaTab,
-  matchActiveArdiaTab,
-  readArdiaBrowserConfirmation,
-} from "./lib/ardia.js";
 import {
   APPROVED_FINGERPRINT_REQUIRED_ERROR,
   buildElementFingerprint,
@@ -56,10 +49,10 @@ import {
 } from "./lib/takeover-activity.js";
 
 /** Schemes that are browser internals and never useful as context. */
-const INTERNAL_URL = /^(chrome|edge|about|brave|opera|vivaldi|devtools|chrome-extension|moz-extension|view-source):/i;
+const INTERNAL_URL = /^(about|moz-extension|view-source|resource|jar|chrome):/i;
 
 /** Blank / new-tab placeholders that browser automation creates before navigating. */
-const BLANK_TAB_URL = /^(about:blank|(chrome|edge|brave|opera|vivaldi):\/\/(newtab|new-tab-page|startpage)\/?)$/i;
+const BLANK_TAB_URL = /^(about:blank|about:newtab|about:home)$/i;
 
 /** Session storage key so active agent-run state survives MV3 service-worker restarts. */
 const AGENT_RUN_KEY = "browsePlusAgentRun";
@@ -79,25 +72,18 @@ const SELF_EXT_PREFIX = chrome.runtime.getURL("");
 
 /** Coalesce bursts of tab events (onUpdated fires several times per load). */
 const DEBOUNCE_MS = 150;
-/** Poll interval while the Side Panel is open (Ardia does not emit tab-switch events). */
+/** Poll interval while the Side Panel is open. */
 const ACTIVE_TAB_POLL_MS = 1000;
-/**
- * Ardia status is refreshed by the CLI at most this often from the active-tab
- * poll; between refreshes the last status is reused so the 1 s poll does not
- * force `ardia tabs --flat --json` on every tick.
- */
-const ARDIA_ACTIVE_TAB_REFRESH_MS = 10_000;
 
 let settings = { ...DEFAULTS };
 let bridgeToken = "";
 let debounceTimer = 0;
 let activeTabPollTimer = 0;
 let restoringCookies = false;
-const ardiaActiveTabState = { attemptedAt: 0, checkedAt: 0, status: null, inflight: null };
 const embedPanelPorts = new Set();
 const embedContentPorts = new Set();
 const agentRunPorts = new Set();
-const sidePanelPorts = new Set();
+const sidebarPorts = new Set();
 let latestPublishedTab = null;
 
 // ---------------------------------------------------------------------------
@@ -106,50 +92,26 @@ let latestPublishedTab = null;
 
 /**
  * chrome.storage.local holds secrets: API keys, the bridge token, the user
- * profile and T3 cookie backups. They must never be readable by content
- * scripts, so the area is pinned to TRUSTED_CONTEXTS.
+ * profile and T3 cookie backups. Gecko does not implement setAccessLevel;
+ * Firefox isolation relies on zero static content_scripts plus explicit
+ * per-origin embed registration.
  *
- * Fail closed: the level is enforced AND verified, and every secrets write
- * below refuses to persist when the lockdown could not be applied.
- *
- * Enforce + verify TRUSTED_CONTEXTS. Never throws; resolves to `{ ok, error }`.
+ * Never throws; resolves to `{ ok, error }`.
  */
 async function checkTrustedStorageAccess() {
   const area = chrome.storage?.local;
-  const setAccessLevel = area?.setAccessLevel?.bind(area);
-  if (typeof setAccessLevel !== "function") {
-    if (isFirefoxExtensionRuntime(chrome.runtime)) {
-      // Gecko has no storage.local.setAccessLevel. Firefox isolation relies on
-      // zero static content_scripts plus explicit per-origin embed registration.
-      return { ok: true, error: "" };
-    }
-    return {
-      ok: false,
-      error:
-        "chrome.storage.local.setAccessLevel is unavailable, so stored secrets cannot be hidden from content scripts.",
-    };
-  }
   try {
-    await setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+    // Gecko does not implement storage.local.setAccessLevel. Firefox isolation
+    // relies on zero static content_scripts plus explicit per-origin embed
+    // registration; call this opportunistically if Gecko ever adds it.
+    if (typeof area?.setAccessLevel === "function") {
+      await area.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+    }
   } catch (error) {
     return {
       ok: false,
       error: `chrome.storage.local could not be restricted to trusted contexts: ${error?.message || error}`,
     };
-  }
-  if (typeof area.getAccessLevel === "function") {
-    let level = "";
-    try {
-      level = await area.getAccessLevel();
-    } catch {
-      level = "";
-    }
-    if (typeof level === "string" && level && level !== "TRUSTED_CONTEXTS") {
-      return {
-        ok: false,
-        error: `chrome.storage.local access level is ${level}, not TRUSTED_CONTEXTS.`,
-      };
-    }
   }
   return { ok: true, error: "" };
 }
@@ -169,18 +131,11 @@ ensureSecretsStorageAccess().catch((error) => {
 });
 
 // ---------------------------------------------------------------------------
-// Side panel behaviour
+// Sidebar behaviour
 // ---------------------------------------------------------------------------
 
-// Clicking the toolbar icon opens the side panel instead of a popup.
-if (chrome.sidePanel?.setPanelBehavior) {
-  chrome.sidePanel
-    .setPanelBehavior({ openPanelOnActionClick: true })
-    .catch((error) => console.warn("[Browse Plus Agent] setPanelBehavior failed:", error));
-}
-
-// Firefox MV3 has no sidePanel API: toggle the sidebar_action synchronously
-// inside the toolbar click handler so Gecko keeps the user gesture.
+// Toggle the sidebar_action synchronously inside the toolbar click handler so
+// Gecko keeps the user gesture.
 function handleActionClicked() {
   globalThis.browser?.sidebarAction?.toggle?.();
 }
@@ -231,10 +186,9 @@ function isEmbedSessionActive() {
  * Install a session-scoped framing rule ONLY while Embedded Web UI mode is active.
  *
  * Tight-scoping invariants (do not loosen any of them):
- *  - `initiatorDomains: [getExtensionHost()]` — the extension's own origin host
- *    (32-char Chrome id or Firefox moz-extension UUID host), only requests
- *    started by this extension's own pages (the side-panel iframe), never by a
- *    web page.
+ *  - `initiatorDomains: [getExtensionHost()]` — the extension's own Firefox
+ *    moz-extension UUID host, only requests started by this extension's own
+ *    pages (the sidebar iframe), never by a web page.
  *  - `urlFilter: "|<t3Url origin>/"` — only the exact configured T3 origin, not
  *    a domain wildcard and not every loopback port.
  *  - `resourceTypes: ["sub_frame"]` — only the embedded frame document; top-level
@@ -242,7 +196,7 @@ function isEmbedSessionActive() {
  *  - installed with `updateSessionRules` and removed on every re-sync, so the rule
  *    exists only while embed mode is active and never survives a browser restart.
  *
- * I2 note: Chrome MV3 `declarativeNetRequest.modifyHeaders` can only `set`,
+ * I2 note: `declarativeNetRequest.modifyHeaders` can only `set`,
  * `remove`, or `append` a whole header — there is no directive-level rewrite.
  * `frame-ancestors` therefore cannot be stripped surgically, and `set` would
  * overwrite T3's own CSP directives/nonces, so this rule removes the entire
@@ -264,7 +218,8 @@ async function syncEmbedDnrRules() {
   if (settings.mode === "embed") {
     try {
       const parsed = new URL(settings.t3Url || DEFAULTS.t3Url);
-      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      const extensionHost = getExtensionHost(chrome.runtime);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && extensionHost) {
         addRules.push({
           id: EMBED_DNR_RULE_ID,
           priority: 1,
@@ -280,7 +235,7 @@ async function syncEmbedDnrRules() {
           condition: {
             // Exact origin (no wildcard) + extension-only initiator + sub_frame only.
             urlFilter: `|${parsed.origin}/`,
-            initiatorDomains: [getExtensionHost(chrome.runtime) || chrome.runtime.id],
+            initiatorDomains: [extensionHost],
             resourceTypes: ["sub_frame"],
           },
         });
@@ -305,7 +260,7 @@ async function syncEmbedDnrRules() {
 /**
  * Dynamically register content.js ONLY when Embedded Web UI mode is enabled,
  * scoped to the configured T3 origin's scheme + hostname (and further verified
- * inside content.js against exact origin + extension ancestorOrigins).
+ * inside content.js against exact origin + the EMBED_TRUST_OK handshake).
  */
 async function syncEmbedContentScript() {
   if (!chrome.scripting?.registerContentScripts) return;
@@ -356,9 +311,9 @@ async function syncEmbedEnvironment({ previousT3Url, previousMode } = {}) {
 }
 
 /**
- * Chromium treats https:// and loopback origins (127.0.0.1, localhost, ::1)
- * as potentially trustworthy contexts, where SameSite=None; Secure cookies
- * are accepted and sent inside cross-origin extension iframes (including WS).
+ * https:// and loopback origins (127.0.0.1, localhost, ::1) are potentially
+ * trustworthy contexts, where SameSite=None; Secure cookies are accepted and
+ * sent inside cross-origin extension iframes (including WS).
  */
 function isTrustworthyUrl(rawUrl) {
   try {
@@ -658,8 +613,8 @@ function configuredT3Origin() {
 }
 
 function extensionOrigin() {
-  // `new URL()` cannot derive an origin for the chrome-extension: scheme (it is
-  // a non-special scheme per the URL spec), so derive it from runtime.getURL("").
+  // `new URL()` cannot derive an origin for the moz-extension: scheme (it is a
+  // non-special scheme per the URL spec), so derive it from runtime.getURL("").
   return String(SELF_EXT_PREFIX || "").replace(/\/+$/, "");
 }
 
@@ -703,8 +658,8 @@ function isTrustedEmbedContentSender(sender) {
 }
 
 /**
- * Firefox Gecko sidebar-iframe trust check: no ancestorOrigins in content.js,
- * so trust is proven by the port sender shape. A sidebar iframe has frameId > 0
+ * Gecko sidebar-iframe trust check: content.js has no ancestor-origin list, so
+ * trust is proven by the port sender shape. A sidebar iframe has frameId > 0
  * and never carries sender.tab; a webpage iframe always carries sender.tab.
  */
 function isTrustedFirefoxEmbedPortSender(sender) {
@@ -717,22 +672,17 @@ function isTrustedFirefoxEmbedPortSender(sender) {
   );
 }
 
-/** Firefox uses the sidebar iframe sender shape check; Chromium uses origin. */
+/** Trusted embed messages always use the Firefox sidebar iframe sender shape. */
 function isTrustedEmbedSender(sender) {
-  return isFirefoxExtensionRuntime(chrome.runtime)
-    ? isTrustedFirefoxEmbedPortSender(sender)
-    : isTrustedEmbedContentSender(sender);
+  return isTrustedFirefoxEmbedPortSender(sender);
 }
 
 /**
- * Validate an embed-content port. Firefox sidebar iframes prove trust by sender
- * shape and get an explicit EMBED_TRUST_OK before content.js activates.
+ * Validate an embed-content port. Sidebar iframes prove trust by sender shape
+ * and get an explicit EMBED_TRUST_OK before content.js activates.
  */
 function handleEmbedContentConnect(port) {
-  const firefoxRuntime = isFirefoxExtensionRuntime(chrome.runtime);
-  const firefoxTrusted = isTrustedFirefoxEmbedPortSender(port.sender);
-  const trusted = firefoxRuntime ? firefoxTrusted : isTrustedEmbedContentSender(port.sender);
-  if (!trusted) {
+  if (!isTrustedFirefoxEmbedPortSender(port.sender)) {
     port.disconnect();
     return false;
   }
@@ -740,12 +690,10 @@ function handleEmbedContentConnect(port) {
   port.onDisconnect.addListener(() => {
     embedContentPorts.delete(port);
   });
-  if (firefoxRuntime && firefoxTrusted) {
-    try {
-      port.postMessage({ type: "EMBED_TRUST_OK" });
-    } catch {
-      /* port already closed */
-    }
+  try {
+    port.postMessage({ type: "EMBED_TRUST_OK" });
+  } catch {
+    /* port already closed */
   }
   return true;
 }
@@ -777,12 +725,12 @@ chrome.runtime.onConnect.addListener((port) => {
       port.disconnect();
       return;
     }
-    sidePanelPorts.add(port);
+    sidebarPorts.add(port);
     startActiveTabPolling();
     schedule("panel-connected");
     port.onDisconnect.addListener(() => {
-      sidePanelPorts.delete(port);
-      if (sidePanelPorts.size === 0) stopActiveTabPolling();
+      sidebarPorts.delete(port);
+      if (sidebarPorts.size === 0) stopActiveTabPolling();
     });
     return;
   }
@@ -870,94 +818,7 @@ function isInjectable(tab) {
   return true;
 }
 
-/**
- * Ardia exposes every tab as its own Chromium window and never focuses them,
- * so `lastFocusedWindow` stays pinned to one stale tab. Detect that tab model
- * (or the persisted inside-Ardia proof) before asking the bridge which Ardia
- * tab is actually active.
- */
-async function looksLikeArdiaTabModel() {
-  try {
-    const focused = await chrome.windows.getLastFocused().catch(() => null);
-    if (focused?.focused === true) return false;
-    const activeTabs = await chrome.tabs.query({ active: true }).catch(() => []);
-    if (!Array.isArray(activeTabs) || activeTabs.length < 2) return false;
-    const windows = await chrome.windows.getAll().catch(() => []);
-    return Array.isArray(windows) && windows.length >= 2 && windows.every((w) => w && w.focused === false);
-  } catch {
-    return false;
-  }
-}
-
-async function resolveArdiaActiveTab() {
-  const confirmed = await readArdiaBrowserConfirmation({ storageLocal: chrome.storage.local }).catch(() => false);
-  if (!confirmed && !(await looksLikeArdiaTabModel())) return null;
-
-  const bridgeUrl = (settings.bridgeUrl || DEFAULTS.bridgeUrl).replace(/\/$/, "");
-  const now = Date.now();
-  const statusFresh =
-    Boolean(ardiaActiveTabState.status) &&
-    ardiaActiveTabState.checkedAt > 0 &&
-    now - ardiaActiveTabState.checkedAt < ARDIA_ACTIVE_TAB_REFRESH_MS;
-  const canAttempt =
-    !statusFresh &&
-    (ardiaActiveTabState.attemptedAt === 0 ||
-      now - ardiaActiveTabState.attemptedAt >= ARDIA_ACTIVE_TAB_REFRESH_MS);
-  if (canAttempt) {
-    ardiaActiveTabState.attemptedAt = now;
-    if (!ardiaActiveTabState.inflight) {
-      const run = (async () => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 1500);
-        try {
-          const statusPath = "/api/ardia/status?refresh=1";
-          const res = await fetch(`${bridgeUrl}${statusPath}`, {
-            cache: "no-store",
-            headers: buildBridgeHeaders(bridgeUrl, bridgeToken),
-            signal: controller.signal,
-          });
-          if (!res.ok) return null;
-          const body = await res.json();
-          return body?.ardia || null;
-        } catch {
-          return null;
-        } finally {
-          clearTimeout(timer);
-        }
-      })();
-      let tracked;
-      tracked = run
-        .then((status) => {
-          if (status) {
-            ardiaActiveTabState.status = status;
-            ardiaActiveTabState.checkedAt = Date.now();
-          } else {
-            ardiaActiveTabState.status = null;
-            ardiaActiveTabState.checkedAt = 0;
-          }
-          return status;
-        })
-        .finally(() => {
-          if (ardiaActiveTabState.inflight === tracked) ardiaActiveTabState.inflight = null;
-        });
-      ardiaActiveTabState.inflight = tracked;
-    }
-  }
-  if (ardiaActiveTabState.inflight) await ardiaActiveTabState.inflight;
-
-  const statusStillFresh =
-    Boolean(ardiaActiveTabState.status) &&
-    ardiaActiveTabState.checkedAt > 0 &&
-    Date.now() - ardiaActiveTabState.checkedAt < ARDIA_ACTIVE_TAB_REFRESH_MS;
-  const active = statusStillFresh ? getActiveArdiaTab(ardiaActiveTabState.status) : null;
-  if (!active) return null;
-  const tabs = await chrome.tabs.query({});
-  return matchActiveArdiaTab(active, tabs);
-}
-
 async function resolveActiveTab() {
-  const ardiaTab = await resolveArdiaActiveTab();
-  if (ardiaTab) return ardiaTab;
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   return tab || null;
 }
@@ -1054,7 +915,7 @@ function schedule(reason) {
 }
 
 // ---------------------------------------------------------------------------
-// Chrome event listeners
+// Browser event listeners
 // ---------------------------------------------------------------------------
 
 chrome.tabs.onActivated.addListener(() => schedule("tab-activated"));
@@ -1339,7 +1200,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.windows.onFocusChanged.addListener((windowId) => {
-  // WINDOW_ID_NONE means Chrome lost focus to another application.
+  // WINDOW_ID_NONE means the browser lost focus to another application.
   if (windowId === chrome.windows.WINDOW_ID_NONE) return;
   schedule("window-focused");
 });
@@ -1487,7 +1348,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       agents: message.agents,
       activeAgentId: message.activeAgentId,
       theme: message.theme,
-      deliverToSidePanel: Boolean(message.deliverToSidePanel),
+      deliverToSidebar: Boolean(message.deliverToSidebar),
     })
       .then(sendResponse)
       .catch((error) => sendResponse({ ok: false, error: String(error) }));
@@ -1500,22 +1361,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 /**
  * Open the sidebar synchronously inside a command handler. Firefox drops the
  * user gesture across await/microtasks, so this must be the first call and must
- * never be awaited. Chromium's sidePanel.open() remains the fallback.
+ * never be awaited.
  */
-function openSidebarFromUserGesture(tab) {
+function openSidebarFromUserGesture() {
   const sidebarAction = globalThis.browser?.sidebarAction;
   if (sidebarAction?.open) {
     try {
       const result = sidebarAction.open();
-      if (result && typeof result.catch === "function") result.catch(() => {});
-    } catch {
-      /* ignore */
-    }
-    return;
-  }
-  if (typeof tab?.windowId === "number") {
-    try {
-      const result = chrome.sidePanel?.open?.({ windowId: tab.windowId });
       if (result && typeof result.catch === "function") result.catch(() => {});
     } catch {
       /* ignore */
@@ -1526,11 +1378,11 @@ function openSidebarFromUserGesture(tab) {
 function handleCommand(command, tab) {
   if (command === "capture-screenshot") {
     // Synchronous call before any await preserves the user gesture.
-    openSidebarFromUserGesture(tab);
+    openSidebarFromUserGesture();
     captureTabScreenshot({
       mode: "region",
       tabId: tab?.id,
-      deliverToSidePanel: true,
+      deliverToSidebar: true,
     }).catch((error) => {
       console.warn("[Browse Plus Agent] Screenshot shortcut failed:", error);
     });
@@ -1539,7 +1391,7 @@ function handleCommand(command, tab) {
 
   if (command === "focus-sidebar") {
     // Synchronous call keeps the command's user gesture.
-    openSidebarFromUserGesture(tab);
+    openSidebarFromUserGesture();
     // The panel may still be loading; leave a flag it consumes on init, and
     // also message an already-open panel for an immediate focus.
     chrome.storage.session?.set({ focusComposerPending: Date.now() })?.catch(() => {});
@@ -2582,7 +2434,7 @@ async function captureTabScreenshot({
   agents,
   activeAgentId,
   theme,
-  deliverToSidePanel = false,
+  deliverToSidebar = false,
 } = {}) {
   const tab = await resolveTargetTab(tabId);
   if (!isInjectable(tab)) {
@@ -2647,7 +2499,7 @@ async function captureTabScreenshot({
     const agentId = overlayRes.agentId || "";
     const autoSend = Boolean(overlayRes.autoSend);
 
-    if (deliverToSidePanel) {
+    if (deliverToSidebar) {
       const payload = {
         id: attachment.id,
         attachment,
