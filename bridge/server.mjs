@@ -2360,8 +2360,13 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Defense-in-depth against browser cross-site / no-cors fetches lacking an allowed Origin.
+  // Firefox extension fetches that use manifest host permissions omit `Origin` on GET
+  // and send `Sec-Fetch-Site: same-origin`; same-origin and user-initiated ("none")
+  // requests are exempt, while cross-site / same-site initiators still need an
+  // allowlisted Origin.
   const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
-  if (fetchSite && fetchSite !== "none" && !isAllowedOrigin(origin || "")) {
+  const sameOriginOrDirect = fetchSite === "none" || fetchSite === "same-origin";
+  if (fetchSite && !sameOriginOrDirect && !isAllowedOrigin(origin || "")) {
     res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", Vary: "Origin" });
     res.end(JSON.stringify({ ok: false, error: "Forbidden cross-site request." }));
     return;

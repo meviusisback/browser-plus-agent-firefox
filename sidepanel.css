@@ -811,9 +811,12 @@ body {
 .bridge-banner {
   flex: 0 0 auto;
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
+  min-width: 0;
+  max-width: 100%;
   margin: 10px 12px 0;
   padding: 10px 12px;
   border: 1px solid var(--hairline);
@@ -827,16 +830,24 @@ body {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1 1 200px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .bridge-banner-text strong {
   color: var(--ink);
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 .bridge-banner-text span {
+  min-width: 0;
+  max-width: 100%;
   color: var(--ink-muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .bridge-banner-text code {
@@ -844,11 +855,34 @@ body {
   border-radius: 4px;
   background: var(--surface-subtle);
   color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.bridge-banner-text code.bridge-banner-env {
+  display: inline-block;
+  max-width: 100%;
+  margin: 2px 0;
+  padding: 3px 6px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .bridge-banner-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bridge-banner-actions .btn {
   flex: 0 0 auto;
 }
 

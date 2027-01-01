@@ -256,7 +256,12 @@ describe("reasoning effort defaults and fast path", () => {
       const { onSave } = loadFunctions(OPTIONS_JS, ["onSave"], {
         chrome,
         ui,
-        ensureOriginPermission: async () => true,
+        ensureOriginPermissions: async () => ({
+          ok: true,
+          deniedPatterns: [],
+          deniedUrls: [],
+          deniedLoopback: false,
+        }),
         settings: { ...DEFAULTS },
         savedBridgeUrl: DEFAULTS.bridgeUrl,
         bridgeToken: "",

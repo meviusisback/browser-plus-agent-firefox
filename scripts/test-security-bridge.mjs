@@ -501,6 +501,22 @@ describe("AC-2 extension origin pinning is the default", () => {
       assert.equal(body.ok, true);
     });
 
+    it("accepts a Firefox extension GET that omits Origin but reports Sec-Fetch-Site: same-origin", async () => {
+      const res = await fetch(`http://127.0.0.1:${bridge.port}/api/health`, {
+        headers: { ...authHeaders(bridge.token), "sec-fetch-site": "same-origin" },
+      });
+      assert.equal(res.status, 200, await res.text());
+    });
+
+    it("still rejects cross-site and same-site no-Origin requests without an allowlisted origin", async () => {
+      for (const site of ["cross-site", "same-site"]) {
+        const res = await fetch(`http://127.0.0.1:${bridge.port}/api/health`, {
+          headers: { ...authHeaders(bridge.token), "sec-fetch-site": site },
+        });
+        assert.equal(res.status, 403, `sec-fetch-site ${site} must stay rejected`);
+      }
+    });
+
     it("rejects any other Firefox extension origin", async () => {
       const res = await discover(bridge, `moz-extension://${OTHER_EXTENSION_ID}`);
       assert.equal(res.status, 403);

@@ -24,6 +24,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { toHostPermissionPattern } from "../lib/config.js";
+
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const readSource = (relativePath) => readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 
@@ -396,24 +398,26 @@ describe("SC-1/L2 screenshot capture requests only the active tab origin", () =>
     };
     const fns = loadFunctions(
       SIDEPANEL,
-      ["hostOriginPattern", "requestOriginPermission", "ensureScreenshotCapturePermission", "ensureTabHostPermission"],
-      { chrome },
+      ["requestOriginPermission", "ensureScreenshotCapturePermission", "ensureTabHostPermission"],
+      { chrome, toHostPermissionPattern },
     );
     return { ...fns, requests, checked, chrome };
   }
 
-  it("derives a single-origin pattern and rejects non-http(s) URLs", () => {
-    const { hostOriginPattern } = load();
-    assert.equal(hostOriginPattern("https://example.com/a/b?c=1"), "https://example.com/*");
-    assert.equal(hostOriginPattern("http://localhost:3000/#x"), "http://localhost:3000/*");
-    assert.equal(hostOriginPattern("https://sub.example.co.uk:8443/p"), "https://sub.example.co.uk:8443/*");
-    assert.equal(hostOriginPattern("chrome://settings"), "");
-    assert.equal(hostOriginPattern("file:///etc/passwd"), "");
-    assert.equal(hostOriginPattern("about:blank"), "");
-    assert.equal(hostOriginPattern("not a url"), "");
-    assert.equal(hostOriginPattern(""), "");
-    assert.equal(hostOriginPattern(undefined), "");
-    assert.equal(hostOriginPattern(null), "");
+  it("derives a single port-less host pattern and rejects non-http(s) URLs", () => {
+    assert.equal(toHostPermissionPattern("https://example.com/a/b?c=1"), "https://example.com/*");
+    assert.equal(toHostPermissionPattern("http://localhost:3000/#x"), "http://localhost/*");
+    assert.equal(toHostPermissionPattern("https://sub.example.co.uk:8443/p"), "https://sub.example.co.uk/*");
+    assert.equal(toHostPermissionPattern("http://[::1]:4774/x"), "http://[::1]/*");
+    assert.equal(toHostPermissionPattern("http://*.example.com/x"), "");
+    assert.equal(toHostPermissionPattern("chrome://settings"), "");
+    assert.equal(toHostPermissionPattern("file:///etc/passwd"), "");
+    assert.equal(toHostPermissionPattern("about:blank"), "");
+    assert.equal(toHostPermissionPattern("not a url"), "");
+    assert.equal(toHostPermissionPattern(""), "");
+    assert.equal(toHostPermissionPattern(undefined), "");
+    assert.equal(toHostPermissionPattern(null), "");
+    assert.ok(SIDEPANEL.includes("toHostPermissionPattern(rawUrl)"), "sidepanel must use the shared port-less helper");
   });
 
   it("asks for exactly the active tab origin (never <all_urls>)", async () => {
@@ -457,7 +461,10 @@ describe("SC-1/L2 screenshot capture requests only the active tab origin", () =>
   });
 
   it("degrades to allowed when the permissions API is unavailable", async () => {
-    const fns = loadFunctions(SIDEPANEL, ["ensureScreenshotCapturePermission"], { chrome: {} });
+    const fns = loadFunctions(SIDEPANEL, ["ensureScreenshotCapturePermission"], {
+      chrome: {},
+      toHostPermissionPattern,
+    });
     assert.equal(await fns.ensureScreenshotCapturePermission("https://example.com/"), true);
   });
 

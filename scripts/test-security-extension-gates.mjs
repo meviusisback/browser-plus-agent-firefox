@@ -31,10 +31,12 @@ import {
   DEFAULTS,
   USER_PROFILE_KEY,
   formatTag,
+  isLoopbackUrl,
   isPlaintextRemoteUrl,
   normalizeOllamaNumCtx,
   normalizeT3Url,
   sameOrigin,
+  toHostPermissionPattern,
 } from "../lib/config.js";
 import { PENDING_SCREENSHOT_KEY } from "../lib/screenshot.js";
 
@@ -713,7 +715,7 @@ function makeOptionsUi(overrides = {}) {
 
 describe("L3 options save aborts when the host permission is denied", () => {
   function loadSave(options) {
-    const { chrome, ui, ensureOriginPermission } = options;
+    const { chrome, ui } = options;
     const syncWrites = [];
     const localWrites = [];
     chrome.storage.sync.set = async (patch) => {
@@ -722,28 +724,33 @@ describe("L3 options save aborts when the host permission is denied", () => {
     chrome.storage.local.set = async (patch) => {
       localWrites.push(patch);
     };
-    const functions = loadFunctions(OPTIONS, ["ensureSecretsStorageAccess", "writeSecretsLocal", "onSave"], {
-      chrome,
-      ui,
-      ensureOriginPermission,
-      settings: { ...DEFAULTS },
-      savedBridgeUrl: "http://127.0.0.1:4773",
-      bridgeToken: "",
-      confirmOriginChange: () => true,
-      normalizeT3Url,
-      normalizeOllamaNumCtx,
-      isPlaintextRemoteUrl,
-      sameOrigin,
-      hydrateForm: () => {},
-      scanAndAutoConfigure: async () => {},
-      setStatus: (el, message, kind = "success") => {
-        el.textContent = message;
-        el.kind = kind;
+    const functions = loadFunctions(
+      OPTIONS,
+      ["ensureSecretsStorageAccess", "writeSecretsLocal", "ensureOriginPermissions", "onSave"],
+      {
+        chrome,
+        ui,
+        toHostPermissionPattern,
+        isLoopbackUrl,
+        settings: { ...DEFAULTS },
+        savedBridgeUrl: "http://127.0.0.1:4773",
+        bridgeToken: "",
+        confirmOriginChange: () => true,
+        normalizeT3Url,
+        normalizeOllamaNumCtx,
+        isPlaintextRemoteUrl,
+        sameOrigin,
+        hydrateForm: () => {},
+        scanAndAutoConfigure: async () => {},
+        setStatus: (el, message, kind = "success") => {
+          el.textContent = message;
+          el.kind = kind;
+        },
+        DEFAULTS,
+        BRIDGE_TOKEN_KEY,
+        LAST_SESSION_KEY: "lastChatSession",
       },
-      DEFAULTS,
-      BRIDGE_TOKEN_KEY,
-      LAST_SESSION_KEY: "lastChatSession",
-    });
+    );
     return { ...functions, syncWrites, localWrites };
   }
 
@@ -751,9 +758,13 @@ describe("L3 options save aborts when the host permission is denied", () => {
     const ui = makeOptionsUi();
     ui.bridgeToken.value = "nope-should-not-be-saved";
     const { onSave, syncWrites, localWrites } = loadSave({
-      chrome: makeOptionsChrome(),
+      chrome: makeOptionsChrome({
+        permissions: {
+          contains: async () => false,
+          request: async () => false,
+        },
+      }),
       ui,
-      ensureOriginPermission: async (url) => !String(url).includes("3773"),
     });
 
     await onSave({ preventDefault() {} });
@@ -763,6 +774,8 @@ describe("L3 options save aborts when the host permission is denied", () => {
     assert.equal(ui.status.kind, "error");
     assert.match(ui.status.textContent, /permission/i);
     assert.match(ui.status.textContent, /not saved/i);
+    assert.match(ui.status.textContent, /http:\/\/127\.0\.0\.1\/\*/);
+    assert.match(ui.status.textContent, /Grant local bridge access/);
   });
 
   it("saves normally when every endpoint is granted", async () => {
@@ -771,7 +784,6 @@ describe("L3 options save aborts when the host permission is denied", () => {
     const { onSave, syncWrites, localWrites } = loadSave({
       chrome: makeOptionsChrome(),
       ui,
-      ensureOriginPermission: async () => true,
     });
 
     await onSave({ preventDefault() {} });
@@ -857,7 +869,10 @@ describe("L3 options save aborts when the host permission is denied", () => {
 
 describe("L3 ensureOriginPermission reports denial instead of throwing", () => {
   const load = (permissions) =>
-    loadFunctions(OPTIONS, ["ensureOriginPermission"], { chrome: makeOptionsChrome({ permissions }) });
+    loadFunctions(OPTIONS, ["ensureOriginPermission"], {
+      chrome: makeOptionsChrome({ permissions }),
+      toHostPermissionPattern,
+    });
 
   it("returns true when the permission is already granted", async () => {
     const { ensureOriginPermission } = load({
@@ -890,6 +905,24 @@ describe("L3 ensureOriginPermission reports denial instead of throwing", () => {
   it("returns false for a non-http endpoint", async () => {
     const { ensureOriginPermission } = load({ contains: async () => true, request: async () => true });
     assert.equal(await ensureOriginPermission("moz-extension://abc/x"), false);
+  });
+
+  it("asks Firefox with a port-less match pattern for host:port endpoints", async () => {
+    const checked = [];
+    const requested = [];
+    const { ensureOriginPermission } = load({
+      contains: async (opts) => {
+        checked.push(opts);
+        return false;
+      },
+      request: async (opts) => {
+        requested.push(opts);
+        return true;
+      },
+    });
+    assert.equal(await ensureOriginPermission("http://127.0.0.1:4774/v1"), true);
+    assert.deepEqual(checked, [{ origins: ["http://127.0.0.1/*"] }]);
+    assert.deepEqual(requested, [{ origins: ["http://127.0.0.1/*"] }]);
   });
 });
 

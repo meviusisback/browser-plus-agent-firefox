@@ -21,10 +21,12 @@ import {
   formatTag,
   getExtensionBridgeId,
   getExtensionOrigin,
+  isLoopbackUrl,
   isPlaintextRemoteUrl,
   normalizeOllamaNumCtx,
   normalizeT3Url,
   sameOrigin,
+  toHostPermissionPattern,
 } from "./lib/config.js";
 import { WEB_SEARCH_PROVIDERS } from "./lib/web-tools.js";
 import { copyTextWithFallback } from "./lib/clipboard.js";
@@ -624,14 +626,8 @@ function handleGrantBridgeAccessClick() {
 
 async function ensureOriginPermission(rawUrl) {
   if (!chrome.permissions?.contains || !chrome.permissions?.request) return true;
-  let pattern = "";
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    pattern = `${parsed.origin}/*`;
-  } catch {
-    return false;
-  }
+  const pattern = toHostPermissionPattern(rawUrl);
+  if (!pattern) return false;
   try {
     const has = await chrome.permissions.contains({ origins: [pattern] });
     if (has) return true;
@@ -639,6 +635,62 @@ async function ensureOriginPermission(rawUrl) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Batch host permission gate for the Settings form. Firefox match patterns
+ * cannot contain a port, so endpoint URLs collapse to unique port-less
+ * patterns first (the five default loopback ports become one
+ * `http://127.0.0.1/*` grant). Each deduplicated pattern is probed once and
+ * every missing pattern is requested in a single chrome.permissions.request
+ * call, so Firefox's user activation is spent at most once.
+ * Resolves to { ok, deniedPatterns, deniedUrls, deniedLoopback }.
+ */
+async function ensureOriginPermissions(rawUrls) {
+  if (!chrome.permissions?.contains || !chrome.permissions?.request) {
+    return { ok: true, deniedPatterns: [], deniedUrls: [], deniedLoopback: false };
+  }
+  const entries = (Array.isArray(rawUrls) ? rawUrls : [rawUrls]).map((url) => ({
+    url,
+    pattern: toHostPermissionPattern(url),
+  }));
+  const invalidUrls = entries.filter((entry) => !entry.pattern).map((entry) => entry.url);
+  const patterns = [...new Set(entries.map((entry) => entry.pattern).filter(Boolean))];
+  const denial = (deniedPatterns) => ({
+    ok: false,
+    deniedPatterns,
+    deniedUrls: invalidUrls,
+    deniedLoopback: entries.some(
+      (entry) => entry.pattern && deniedPatterns.includes(entry.pattern) && isLoopbackUrl(entry.url),
+    ),
+  });
+  if (patterns.length === 0) {
+    return {
+      ok: invalidUrls.length === 0,
+      deniedPatterns: [],
+      deniedUrls: invalidUrls,
+      deniedLoopback: false,
+    };
+  }
+  let missingPatterns = patterns;
+  try {
+    const granted = await Promise.all(
+      patterns.map((pattern) => chrome.permissions.contains({ origins: [pattern] })),
+    );
+    missingPatterns = patterns.filter((_, index) => !granted[index]);
+    if (missingPatterns.length > 0) {
+      const requested = await chrome.permissions.request({ origins: missingPatterns });
+      if (!requested) return denial(missingPatterns);
+    }
+  } catch {
+    return denial(missingPatterns);
+  }
+  return {
+    ok: invalidUrls.length === 0,
+    deniedPatterns: [],
+    deniedUrls: invalidUrls,
+    deniedLoopback: false,
+  };
 }
 
 /**
@@ -1489,14 +1541,17 @@ async function onSave(event) {
     return;
   }
 
-  const denied = [];
-  for (const endpointUrl of [bridgeUrl, t3Url, ollamaUrl, llamaCppUrl, opencodeServeUrl]) {
-    if (!(await ensureOriginPermission(endpointUrl))) denied.push(endpointUrl);
-  }
-  if (denied.length > 0) {
+  const permission = await ensureOriginPermissions([bridgeUrl, t3Url, ollamaUrl, llamaCppUrl, opencodeServeUrl]);
+  if (!permission.ok) {
+    const deniedLabel = permission.deniedPatterns.length
+      ? permission.deniedPatterns.join(", ")
+      : permission.deniedUrls.join(", ");
+    const loopbackHint = permission.deniedLoopback
+      ? ' Use the "Grant local bridge access" button above, then save again.'
+      : "";
     setStatus(
       ui.status,
-      `Host permission was denied for ${denied.join(", ")}. Settings were not saved - allow access and save again.`,
+      `Host permission was denied for ${deniedLabel}. Settings were not saved - allow access and save again.${loopbackHint}`,
       "error",
     );
     return;
