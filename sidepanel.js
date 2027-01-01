@@ -23,6 +23,7 @@ import {
   formatUserProfile,
   getAgentProfileKind,
   getExtensionBridgeId,
+  toHostPermissionPattern,
   wrapUntrustedPageSnapshot,
 } from "./lib/config.js";
 import {
@@ -1440,6 +1441,19 @@ async function fetchBridgeJson(url, timeoutMs = 2000, options = {}) {
 const FAST_BACKEND_PROBE_TIMEOUT_MS = 900;
 const FULL_DISCOVERY_TIMEOUT_MS = 12000;
 
+/**
+ * Render the origin-rejection banner detail with the systemd env line in a
+ * wrapping <code> block so the long UUID host never overflows a narrow sidebar.
+ */
+function renderBridgeOriginRejectedDetail(detailEl, envLine) {
+  if (!detailEl) return;
+  detailEl.textContent = "Add ";
+  const envCode = document.createElement("code");
+  envCode.className = "bridge-banner-env";
+  envCode.textContent = envLine;
+  detailEl.append(envCode, " to the bridge service and restart it.");
+}
+
 async function probeNativeBackends({ forceRefresh = false, nonBlocking = false } = {}) {
   const bridgeUrl = (state.settings.bridgeUrl || DEFAULTS.bridgeUrl).replace(/\/$/, "");
   const ollamaUrl = (state.settings.ollamaUrl || DEFAULTS.ollamaUrl).replace(/\/$/, "");
@@ -1512,9 +1526,7 @@ async function probeNativeBackends({ forceRefresh = false, nonBlocking = false }
       const envLine = `Environment=BPA_ALLOWED_EXTENSION_ID=${getExtensionBridgeId(chrome.runtime)}`;
       ui.bridgeBanner.hidden = false;
       if (ui.bridgeBannerTitle) ui.bridgeBannerTitle.textContent = "Bridge rejected extension origin";
-      if (ui.bridgeBannerDetail) {
-        ui.bridgeBannerDetail.textContent = `Add ${envLine} to the bridge service and restart it.`;
-      }
+      renderBridgeOriginRejectedDetail(ui.bridgeBannerDetail, envLine);
       if (ui.copyBridgeCmd) ui.copyBridgeCmd.textContent = "Copy env line";
       setStatusDot("warn", "Bridge rejected this extension's origin (HTTP 403)");
       return;
@@ -4436,21 +4448,6 @@ async function requestOriginPermission(originPattern) {
 }
 
 /**
- * The single-origin host pattern for an http(s) URL (`${origin}/*`), or "" when
- * the URL is missing, unparsable, or on a non-http(s) scheme.
- */
-function hostOriginPattern(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== "string") return "";
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
-    return `${parsed.origin}/*`;
-  } catch {
-    return "";
-  }
-}
-
-/**
  * Host access for screenshotting the active tab (SC-1 / L2).
  *
  * `chrome.tabs.captureVisibleTab` is already covered by the `activeTab`
@@ -4469,14 +4466,14 @@ function hostOriginPattern(rawUrl) {
  */
 async function ensureScreenshotCapturePermission(rawUrl) {
   if (!chrome.permissions?.contains || !chrome.permissions?.request) return true;
-  const pattern = hostOriginPattern(rawUrl);
+  const pattern = toHostPermissionPattern(rawUrl);
   if (!pattern) return true;
   return requestOriginPermission(pattern);
 }
 
 async function ensureTabHostPermission(rawUrl) {
   if (!rawUrl || !chrome.permissions?.contains || !chrome.permissions?.request) return true;
-  const pattern = hostOriginPattern(rawUrl);
+  const pattern = toHostPermissionPattern(rawUrl);
   if (!pattern) return false;
   return requestOriginPermission(pattern);
 }
