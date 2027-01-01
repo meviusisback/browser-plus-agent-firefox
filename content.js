@@ -54,7 +54,7 @@
     selfDispatch: false,
     /** Port to background service worker for active-tab push updates. */
     bgPort: null,
-    /** True once this iframe has been trusted (ancestorOrigins or background handshake). */
+    /** True once this iframe has been trusted by the background handshake. */
     embedTrusted: false,
     /** Pending resolver waiting for background { type: "EMBED_TRUST_OK" }. */
     embedTrustResolve: null,
@@ -76,25 +76,12 @@
     }
   }
 
-  function isFirefoxEmbedPath() {
-    // Gecko does not expose window.location.ancestorOrigins.
-    return typeof window.location.ancestorOrigins === "undefined";
-  }
-
-  function isTrustedSidePanelEmbed(configuredT3Url) {
-    // Only run inside a direct iframe hosted by THIS extension's side panel.
+  function isTrustedSidebarEmbed(configuredT3Url) {
+    // Only run inside a direct iframe hosted by THIS Firefox sidebar. Gecko
+    // exposes no ancestor-origin list; require a direct child frame and confirm
+    // trust via { type: "EMBED_TRUST_OK" } from background.js on embed-content.
     if (window.top === window.self) return false;
     if (!embedOriginMatches(configuredT3Url)) return false;
-    const ancestors = window.location.ancestorOrigins;
-    if (ancestors !== undefined) {
-      const extOrigin = chrome.runtime.getURL("").replace(/\/$/, "");
-      if (!ancestors || ancestors.length !== 1 || ancestors[0] !== extOrigin) {
-        return false;
-      }
-      return true;
-    }
-    // Firefox: no ancestorOrigins. Require a direct child frame; background.js
-    // must then confirm trust via { type: "EMBED_TRUST_OK" } on embed-content.
     return window.parent === window.top;
   }
 
@@ -107,16 +94,12 @@
       return;
     }
 
-    if (state.settings.mode !== "embed" || !isTrustedSidePanelEmbed(state.settings.t3Url)) {
+    if (state.settings.mode !== "embed" || !isTrustedSidebarEmbed(state.settings.t3Url)) {
       return;
     }
 
-    if (isFirefoxEmbedPath()) {
-      const trusted = await awaitEmbedTrust();
-      if (!trusted) return;
-    } else {
-      state.embedTrusted = true;
-    }
+    const trusted = await awaitEmbedTrust();
+    if (!trusted) return;
 
     // Track human input (capture phase sees events from every composer).
     document.addEventListener("input", markUserInput, true);
@@ -352,14 +335,14 @@
     state.pending = null;
     state.retries = 0;
     stopObserver();
-    notifySidePanel({ ok: true, reason: pending.reason, tab: pending.tab });
+    notifySidebar({ ok: true, reason: pending.reason, tab: pending.tab });
   }
 
   function scheduleRetry() {
     if (state.retries >= MAX_RETRIES) {
       state.pending = null;
       stopObserver();
-      notifySidePanel({ ok: false, reason: "prompt-not-found" });
+      notifySidebar({ ok: false, reason: "prompt-not-found" });
       return;
     }
 
@@ -386,7 +369,7 @@
     state.observer = null;
   }
 
-  function notifySidePanel(payload) {
+  function notifySidebar(payload) {
     chrome.runtime
       .sendMessage({ type: "CONTENT_INJECT_STATUS", ...payload })
       .catch(() => {

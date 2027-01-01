@@ -202,7 +202,7 @@ describe("takeover overlay (lib/takeover-overlay.js)", () => {
       action: "show",
       brand: "Browser plus",
       activity: "is working",
-      iconUrl: "chrome-extension://abc/icons/icon48.png",
+      iconUrl: "moz-extension://1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d/icons/icon48.png",
       ttlMs: 45000,
     });
 
@@ -228,7 +228,7 @@ describe("takeover overlay (lib/takeover-overlay.js)", () => {
 
     const img = shadow.querySelector(".bpa-takeover-icon img");
     assert.ok(img);
-    assert.equal(img.getAttribute("src"), "chrome-extension://abc/icons/icon48.png");
+    assert.equal(img.getAttribute("src"), "moz-extension://1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d/icons/icon48.png");
 
     const outline = shadow.querySelector(".bpa-takeover-outline");
     assert.ok(outline);

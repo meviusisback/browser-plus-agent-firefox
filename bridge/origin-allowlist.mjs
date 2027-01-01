@@ -1,27 +1,23 @@
 /**
  * Bridge browser-origin allowlist parsing and validation.
  *
- * Accepts well-formed Chromium (`chrome-extension://<32-char-id>`) and Firefox
- * (`moz-extension://<uuid-host>`) extension origins. Never accepts wildcards,
- * http(s) web origins, or malformed extension origins.
+ * Accepts only well-formed Firefox (`moz-extension://<uuid-host>`) extension
+ * origins. Chromium extension origins, wildcards, http(s) web
+ * origins, and malformed values are always rejected.
  */
 
-export const CHROME_EXTENSION_ID_RE = /^[a-p]{32}$/;
 export const FIREFOX_EXTENSION_UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Canonicalize a full extension origin, or return null when malformed.
+ * Canonicalize a full Firefox extension origin, or return null when malformed.
+ * Chromium extension origins and every non-moz-extension scheme are rejected.
  *
  * @param {unknown} origin
  * @returns {string | null}
  */
 export function canonicalExtensionOrigin(origin) {
   const value = String(origin || "").trim();
-  const chrome = /^chrome-extension:\/\/([^/]+)$/i.exec(value);
-  if (chrome) {
-    return CHROME_EXTENSION_ID_RE.test(chrome[1]) ? `chrome-extension://${chrome[1]}` : null;
-  }
   const moz = /^moz-extension:\/\/([^/]+)$/i.exec(value);
   if (moz) {
     return FIREFOX_EXTENSION_UUID_RE.test(moz[1]) ? `moz-extension://${moz[1].toLowerCase()}` : null;
@@ -30,8 +26,10 @@ export function canonicalExtensionOrigin(origin) {
 }
 
 /**
- * Parse `BPA_ALLOWED_EXTENSION_ID`: comma-separated Chrome IDs, Firefox UUID
- * hosts, or explicit full origins (`chrome-extension://...` / `moz-extension://...`).
+ * Parse `BPA_ALLOWED_EXTENSION_ID`: comma-separated Firefox UUID hosts or
+ * explicit full `moz-extension://<uuid>` origins. Every other entry
+ * (Chromium extension origins, 32-char Chrome IDs, gecko.id, wildcards, URLs) is
+ * dropped.
  *
  * @param {unknown} raw
  * @returns {string[]} canonical origins (invalid entries are dropped)
@@ -46,8 +44,6 @@ export function parseAllowedExtensionOrigins(raw) {
     let origin = null;
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(entry)) {
       origin = canonicalExtensionOrigin(entry.replace(/\/+$/, ""));
-    } else if (CHROME_EXTENSION_ID_RE.test(entry)) {
-      origin = `chrome-extension://${entry}`;
     } else if (FIREFOX_EXTENSION_UUID_RE.test(entry)) {
       origin = `moz-extension://${entry.toLowerCase()}`;
     }
@@ -57,11 +53,14 @@ export function parseAllowedExtensionOrigins(raw) {
 }
 
 /**
- * True when `origin` is a well-formed extension origin allowed by the config.
- * - With pinned origins, only exact canonical matches are accepted.
+ * True when `origin` is a well-formed Firefox extension origin allowed by the
+ * config.
+ * - With pinned origins, only exact canonical `moz-extension://<uuid>` matches
+ *   are accepted.
  * - With no pinned origins, the default is deny-all; only an explicit
- *   `allowAnyOrigin` opt-out accepts well-formed Chrome/Firefox extension origins.
- * http(s), wildcard and malformed origins are always rejected.
+ *   `allowAnyOrigin` opt-out accepts well-formed Firefox extension origins.
+ * Chromium extension origins, http(s), wildcard and malformed origins are always
+ * rejected, even when `allowAnyOrigin` is true.
  *
  * @param {unknown} origin
  * @param {{ allowedOrigins?: string[], allowAnyOrigin?: boolean }} [options]

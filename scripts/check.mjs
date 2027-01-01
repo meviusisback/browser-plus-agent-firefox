@@ -119,6 +119,42 @@ for (const error of manifestErrors) {
   console.error(`✗ Firefox MV3 manifest: ${error}`);
 }
 
+// --- Strictly Firefox-only runtime code ------------------------------------
+const runtimeFiles = [
+  "background.js",
+  "content.js",
+  "sidepanel.js",
+  "sidepanel.html",
+  "sidepanel.css",
+  "options.js",
+  "options.html",
+  "options.css",
+  "manifest.json",
+  ...JS_FILES.map(rel).filter(
+    (name) =>
+      (name.startsWith("lib/") || name.startsWith("bridge/")) &&
+      (name.endsWith(".js") || name.endsWith(".mjs")),
+  ),
+];
+const forbiddenRuntimePatterns = [
+  { label: "sidePanel", re: /sidePanel/ },
+  { label: "ancestorOrigins", re: /ancestorOrigins/ },
+  { label: "lib/ardia.js", re: /lib\/ardia\.js/ },
+  { label: "/api/ardia", re: /\/api\/ardia/ },
+  { label: "chrome-extension://", re: /chrome-extension:\/\// },
+];
+for (const relativePath of runtimeFiles) {
+  const absolutePath = join(ROOT, relativePath);
+  if (!existsSync(absolutePath)) continue;
+  const content = readFileSync(absolutePath, "utf8");
+  for (const { label, re } of forbiddenRuntimePatterns) {
+    if (re.test(content)) {
+      failures += 1;
+      console.error(`✗ Forbidden runtime reference in ${relativePath}: ${label}`);
+    }
+  }
+}
+
 for (const ref of manifestRefs) {
   if (!existsSync(join(ROOT, ref))) {
     failures += 1;

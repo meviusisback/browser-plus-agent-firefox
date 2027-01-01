@@ -21,13 +21,13 @@ import {
   formatTag,
   getExtensionBridgeId,
   getExtensionOrigin,
-  isFirefoxExtensionRuntime,
   isPlaintextRemoteUrl,
   normalizeOllamaNumCtx,
   normalizeT3Url,
   sameOrigin,
 } from "./lib/config.js";
 import { WEB_SEARCH_PROVIDERS } from "./lib/web-tools.js";
+import { copyTextWithFallback } from "./lib/clipboard.js";
 import {
   SHORTCUT_ACTIONS,
   SHORTCUT_DEFAULTS,
@@ -36,27 +36,6 @@ import {
   shortcutFromKeyboardEvent,
   validateShortcut,
 } from "./lib/shortcuts.js";
-import {
-  ARDIA_OLD_BRIDGE_MESSAGE,
-  ARDIA_OLD_BRIDGE_RESTART_HINT,
-  ARDIA_QUICK_COMMANDS_TEXT,
-  ARDIA_SETUP_GUIDANCE_LINE,
-  BROWSER_CONTROL_AUTO_DESCRIPTION,
-  BROWSER_CONTROL_PROVIDER_LABELS,
-  classifyArdiaStatusResponse,
-  cleanupArdiaProbeStorageKeys,
-  copyTextWithFallback,
-  detectInsideArdiaForPage,
-  formatDetectedEnvironment,
-  getActiveArdiaTabId,
-  getArdiaStatusView,
-  getProviderAgentSnippet,
-  getProviderSnippetButtonLabel,
-  getProviderSnippetName,
-  normalizeBrowserControlProvider,
-  resolveEffectiveBrowserControlProvider,
-  shouldShowArdiaUi,
-} from "./lib/ardia.js";
 
 const BRIDGE_ONBOARDING_DISMISSED_KEY = "bridgeOnboardingDismissed";
 const LAST_SESSION_KEY = "lastChatSession";
@@ -67,48 +46,21 @@ const LAST_SESSION_KEY = "lastChatSession";
 
 /**
  * chrome.storage.local holds secrets: API keys, the bridge token and the user
- * profile. They must never be readable by content scripts, so the area is
- * pinned to TRUSTED_CONTEXTS before every secrets write.
- *
- * Fail closed: if the access level cannot be enforced, the value is NOT stored
- * and the caller reports the error in the UI.
+ * profile. Gecko does not implement storage.local.setAccessLevel; Firefox
+ * isolation relies on zero static content_scripts plus explicit per-origin
+ * embed registration. Call this opportunistically if Gecko ever adds it.
  */
 async function ensureSecretsStorageAccess() {
   const area = chrome.storage?.local;
-  const setAccessLevel = area?.setAccessLevel?.bind(area);
-  if (typeof setAccessLevel !== "function") {
-    if (isFirefoxExtensionRuntime(chrome.runtime)) {
-      // Gecko has no storage.local.setAccessLevel. Firefox isolation relies on
-      // zero static content_scripts plus explicit per-origin embed registration.
-      return { ok: true, error: "" };
-    }
-    return {
-      ok: false,
-      error:
-        "chrome.storage.local.setAccessLevel is unavailable, so stored secrets cannot be hidden from content scripts.",
-    };
-  }
   try {
-    await setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+    if (typeof area?.setAccessLevel === "function") {
+      await area.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+    }
   } catch (error) {
     return {
       ok: false,
       error: `chrome.storage.local could not be restricted to trusted contexts: ${error?.message || error}`,
     };
-  }
-  if (typeof area.getAccessLevel === "function") {
-    let level = "";
-    try {
-      level = await area.getAccessLevel();
-    } catch {
-      level = "";
-    }
-    if (typeof level === "string" && level && level !== "TRUSTED_CONTEXTS") {
-      return {
-        ok: false,
-        error: `chrome.storage.local access level is ${level}, not TRUSTED_CONTEXTS.`,
-      };
-    }
   }
   return { ok: true, error: "" };
 }
@@ -125,15 +77,13 @@ async function writeSecretsLocal(patch) {
   return { ok: true, error: "" };
 }
 
-const EXTENSION_ID =
-  getExtensionBridgeId(chrome.runtime) ||
-  (isFirefoxExtensionRuntime(chrome.runtime) ? "<your-moz-extension-uuid-host>" : "<your-32-char-extension-id>");
+const EXTENSION_ID = getExtensionBridgeId(chrome.runtime) || "<your-moz-extension-uuid-host>";
 
 const AGENT_SETUP_PROMPT = `Install and start the Browse Plus Agent local bridge on this machine:
 
 1. Check that Node.js 18+ is installed (\`node -v\`). If missing or older than 18, install or switch to Node.js 18+.
 2. Locate the \`browser-plus-agent-firefox\` repository on disk (or clone \`https://github.com/meviusisback/browser-plus-agent-firefox.git\` into a permanent folder if it is not cloned yet). No \`npm install\` is needed — the bridge has zero dependencies.
-3. Start the bridge (\`npm run bridge\` or \`node bridge/server.mjs\`) in the background with \`BPA_ALLOWED_EXTENSION_ID=${EXTENSION_ID}\` so this extension is allowed to talk to it (or set up a user service such as \`systemd --user\` on Linux / \`launchd\` on macOS if I want it to auto-start on login) so it stays running on \`http://127.0.0.1:4773\`. On Firefox \`BPA_ALLOWED_EXTENSION_ID\` takes the per-profile \`moz-extension://<uuid>\` host (or the full origin); comma-separated Chrome/Firefox entries are supported.
+3. Start the bridge (\`npm run bridge\` or \`node bridge/server.mjs\`) in the background with \`BPA_ALLOWED_EXTENSION_ID=${EXTENSION_ID}\` so this extension is allowed to talk to it (or set up a user service such as \`systemd --user\` on Linux / \`launchd\` on macOS if I want it to auto-start on login) so it stays running on \`http://127.0.0.1:4773\`. \`BPA_ALLOWED_EXTENSION_ID\` takes the per-profile \`moz-extension://<uuid>\` host (or the full origin); comma-separated UUID hosts or full origins are supported (non-Firefox extension origins are always rejected). Use \`BPA_PORT=4774\` if the upstream Chromium bridge is already running on \`:4773\`.
 
 4. Verify it is healthy by checking \`curl -fsS -H "Authorization: Bearer $(cat ~/.config/browse-plus-agent/bridge.token)" http://127.0.0.1:4773/api/discover\` and confirm \`"ok":true\`.
 5. Tell me the repo path, whether it is running as a background service or foreground process, which agents were discovered, and remind me to paste the token from \`~/.config/browse-plus-agent/bridge.token\` into Extension Settings -> Local Bridge Token.`;
@@ -201,28 +151,6 @@ const ui = {
   chkAgentsDetail: document.getElementById("chkAgentsDetail"),
   browseActionStatus: document.getElementById("browseActionStatus"),
   browseGuide: document.getElementById("browseGuide"),
-  // Ardia native CLI provider
-  ardiaProvider: document.getElementById("ardia-provider"),
-  chkArdiaCliBadge: document.getElementById("chkArdiaCliBadge"),
-  chkArdiaCliDetail: document.getElementById("chkArdiaCliDetail"),
-  chkArdiaCtlBadge: document.getElementById("chkArdiaCtlBadge"),
-  chkArdiaCtlDetail: document.getElementById("chkArdiaCtlDetail"),
-  ardiaGuide: document.getElementById("ardiaGuide"),
-  browserControlProvider: document.getElementById("browserControlProvider"),
-  browserControlProviderDetail: document.getElementById("browserControlProviderDetail"),
-  browserControlProviderStatus: document.getElementById("browserControlProviderStatus"),
-  refreshArdiaBtn: document.getElementById("refreshArdiaBtn"),
-  focusArdiaTabBtn: document.getElementById("focusArdiaTabBtn"),
-  copyArdiaSnippetBtn: document.getElementById("copyArdiaSnippetBtn"),
-  copyArdiaCommandsBtn: document.getElementById("copyArdiaCommandsBtn"),
-  copyArdiaSetupBtn: document.getElementById("copyArdiaSetupBtn"),
-  ardiaActionStatus: document.getElementById("ardiaActionStatus"),
-  ardiaSetupBox: document.getElementById("ardiaSetupBox"),
-  ardiaSetupLine: document.getElementById("ardiaSetupLine"),
-  ardiaSnippetText: document.getElementById("ardiaSnippetText"),
-  ardiaCommandsText: document.getElementById("ardiaCommandsText"),
-  ardiaCopySnippetInline: document.getElementById("ardiaCopySnippetInline"),
-  ardiaCopyCommandsInline: document.getElementById("ardiaCopyCommandsInline"),
   mcpSnippet: document.getElementById("mcpSnippet"),
   copyMcpSnippet: document.getElementById("copyMcpSnippet"),
   // Direct API keys (stored locally)
@@ -294,19 +222,6 @@ let userProfile = { ...PROFILE_DEFAULTS };
 let lastScan = null;
 let renderedAgents = [];
 let bridgeOnline = false;
-let ardiaBridgeOld = false;
-let currentArdiaStatus = null;
-let insideArdia = false;
-const ardiaProbeState = {
-  ardiaProbeNonce: "",
-  ardiaProbeWritten: false,
-  ardiaProbeResolved: false,
-  ardiaProbeCachedResult: null,
-  ardiaProbeInFlight: null,
-  ardiaDetectionSettled: false,
-  ardiaDetectionInFlight: null,
-  insideArdia: false,
-};
 
 init();
 
@@ -324,7 +239,6 @@ async function init() {
     apiKeys = local[API_KEYS_KEY] || {};
     bridgeToken = String(local[BRIDGE_TOKEN_KEY] || "").trim();
     userProfile = { ...PROFILE_DEFAULTS, ...(local[USER_PROFILE_KEY] || {}) };
-    await cleanupArdiaProbeStorageKeys({ storageLocal: chrome.storage?.local });
     const isOnboardingParam = new URLSearchParams(location.search).get("onboarding") === "1";
     const dismissed = Boolean(local[BRIDGE_ONBOARDING_DISMISSED_KEY]);
     setOnboardingVisible(isOnboardingParam || !dismissed);
@@ -338,7 +252,7 @@ async function init() {
   bindEvents();
   await updateBridgePermissionBanner();
   await scanAndAutoConfigure({ autoSave: false });
-  if (location.hash === "#ardia-provider" || location.hash === "#shortcuts") {
+  if (location.hash === "#shortcuts") {
     requestAnimationFrame(() => {
       document.querySelector(location.hash)?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
@@ -374,9 +288,7 @@ function hydrateForm() {
   ui.llamaCppUrl.value = settings.llamaCppUrl || DEFAULTS.llamaCppUrl;
   ui.opencodeServeUrl.value = settings.opencodeServeUrl || DEFAULTS.opencodeServeUrl;
   if (ui.extensionCorsOrigin) {
-    ui.extensionCorsOrigin.textContent =
-      getExtensionOrigin(chrome.runtime) ||
-      (isFirefoxExtensionRuntime(chrome.runtime) ? "moz-extension://<uuid-host>" : "chrome-extension://<your-ext-id>");
+    ui.extensionCorsOrigin.textContent = getExtensionOrigin(chrome.runtime) || "moz-extension://<uuid-host>";
   }
   ui.openaiBaseUrl.value = settings.openaiBaseUrl || DEFAULTS.openaiBaseUrl;
   hydrateSecretInput(ui.openaiKey, Boolean(apiKeys["openai-api"]), "sk-... (OpenAI, OpenRouter, Groq)");
@@ -406,58 +318,8 @@ function hydrateForm() {
     ui.reasoningEffort.value = effort;
     if (ui.reasoningEffort.value !== effort) ui.reasoningEffort.value = DEFAULTS.reasoningEffort;
   }
-  hydrateProviderControl();
   renderFavouriteSelect(renderedAgents.length > 0 ? renderedAgents : AGENT_CATALOG);
   renderPreview();
-}
-
-function hydrateProviderControl() {
-  if (ui.browserControlProvider) {
-    ui.browserControlProvider.value = normalizeBrowserControlProvider(settings.browserControlProvider);
-  }
-  if (ui.ardiaCommandsText) ui.ardiaCommandsText.textContent = ARDIA_QUICK_COMMANDS_TEXT;
-  renderProviderControls();
-}
-
-function getEffectiveProviderForUi() {
-  return resolveEffectiveBrowserControlProvider({
-    preference: settings.browserControlProvider,
-    insideArdia,
-    ardiaStatus: currentArdiaStatus,
-  });
-}
-
-function renderProviderControls() {
-  if (ui.ardiaProvider) ui.ardiaProvider.hidden = !shouldShowArdiaUi(insideArdia);
-  // Ardia's shell does not deliver these keybindings, so don't offer them there.
-  if (ui.shortcutsSection) ui.shortcutsSection.hidden = insideArdia;
-  const preference = normalizeBrowserControlProvider(settings.browserControlProvider);
-  if (ui.browserControlProvider && ui.browserControlProvider.value !== preference) {
-    ui.browserControlProvider.value = preference;
-  }
-  const effective = getEffectiveProviderForUi();
-  const provider = effective === "ardia" ? "ardia" : "opencode";
-  if (ui.ardiaSnippetText) ui.ardiaSnippetText.textContent = getProviderAgentSnippet(provider);
-  const snippetLabel = getProviderSnippetButtonLabel(provider);
-  if (ui.copyArdiaSnippetBtn) ui.copyArdiaSnippetBtn.textContent = snippetLabel;
-  if (ui.ardiaCopySnippetInline) ui.ardiaCopySnippetInline.textContent = snippetLabel;
-  if (!ui.browserControlProviderDetail) return;
-  const effectiveLabel = BROWSER_CONTROL_PROVIDER_LABELS[effective] || effective;
-  const envLabel = formatDetectedEnvironment(insideArdia, {
-    ardiaReady: currentArdiaStatus?.status === "ready",
-  });
-  ui.browserControlProviderDetail.textContent = `Effective provider: ${effectiveLabel} · ${envLabel}${preference === "auto" ? ` · Auto = ${BROWSER_CONTROL_AUTO_DESCRIPTION}` : ""}`;
-}
-
-async function updateProviderEnvironment({ force = false } = {}) {
-  insideArdia = await detectInsideArdiaForPage({
-    fetchJson: fetchBridgeJson,
-    storageLocal: chrome.storage?.local,
-    bridgeUrl: getSavedBridgeBaseUrl(),
-    state: ardiaProbeState,
-    force,
-  });
-  renderProviderControls();
 }
 
 // ---------------------------------------------------------------------------
@@ -586,11 +448,6 @@ function bindEvents() {
     if (changes.openaiBaseUrl) {
       savedOpenAiBaseUrl = changes.openaiBaseUrl.newValue || DEFAULTS.openaiBaseUrl;
     }
-    if (changes.browserControlProvider) {
-      settings.browserControlProvider = normalizeBrowserControlProvider(changes.browserControlProvider.newValue);
-      hydrateProviderControl();
-      setStatus(ui.browserControlProviderStatus, "Browser control provider updated.", "info");
-    }
     if (shouldRefreshAgents && renderedAgents.length > 0) {
       renderAgentList(renderedAgents);
     }
@@ -613,31 +470,6 @@ function bindEvents() {
 
   ui.scanBtn.addEventListener("click", () => scanAndAutoConfigure({ autoSave: true }));
   ui.grantBridgeAccessBtn?.addEventListener("click", handleGrantBridgeAccessClick);
-  ui.browserControlProvider?.addEventListener("change", async () => {
-    const provider = normalizeBrowserControlProvider(ui.browserControlProvider.value);
-    settings.browserControlProvider = provider;
-    await chrome.storage.sync.set({ browserControlProvider: provider });
-    await updateProviderEnvironment();
-    const effective = resolveEffectiveBrowserControlProvider({
-      preference: provider,
-      insideArdia,
-      ardiaStatus: currentArdiaStatus,
-    });
-    setStatus(
-      ui.browserControlProviderStatus,
-      `Saved browser control provider: ${BROWSER_CONTROL_PROVIDER_LABELS[provider]}. Effective: ${BROWSER_CONTROL_PROVIDER_LABELS[effective]}.`,
-      "success",
-    );
-  });
-  ui.refreshArdiaBtn?.addEventListener("click", onRefreshArdia);
-  ui.focusArdiaTabBtn?.addEventListener("click", onFocusArdiaTab);
-  ui.copyArdiaSnippetBtn?.addEventListener("click", () => copyArdiaSnippet(ui.copyArdiaSnippetBtn));
-  ui.copyArdiaCommandsBtn?.addEventListener("click", () => copyArdiaCommands(ui.copyArdiaCommandsBtn));
-  ui.ardiaCopySnippetInline?.addEventListener("click", () => copyArdiaSnippet(ui.ardiaCopySnippetInline));
-  ui.ardiaCopyCommandsInline?.addEventListener("click", () => copyArdiaCommands(ui.ardiaCopyCommandsInline));
-  ui.copyArdiaSetupBtn?.addEventListener("click", () => {
-    copyText(getArdiaSetupCopyText(), ui.copyArdiaSetupBtn, ui.ardiaActionStatus, "setup guidance");
-  });
   ui.configureBrowseBtn.addEventListener("click", onConfigureBrowse);
   ui.saveKeysBtn.addEventListener("click", onSaveApiKeys);
   ui.clearKeysBtn?.addEventListener("click", onClearApiKeys);
@@ -664,25 +496,6 @@ function bindEvents() {
   });
 
   bindOnboardingEvents();
-}
-
-function copyArdiaSnippet(btn) {
-  const provider = getEffectiveProviderForUi();
-  return copyText(
-    getProviderAgentSnippet(provider),
-    btn,
-    ui.ardiaActionStatus,
-    getProviderSnippetName(provider),
-  );
-}
-
-function copyArdiaCommands(btn) {
-  return copyText(ARDIA_QUICK_COMMANDS_TEXT, btn, ui.ardiaActionStatus, "quick commands");
-}
-
-function getArdiaSetupCopyText() {
-  if (ardiaBridgeOld) return `${ARDIA_OLD_BRIDGE_MESSAGE} ${ARDIA_OLD_BRIDGE_RESTART_HINT}`;
-  return ARDIA_SETUP_GUIDANCE_LINE;
 }
 
 function hydrateOnboarding() {
@@ -765,7 +578,6 @@ function bindOnboardingEvents() {
 
 /** True when this Firefox profile has granted the local bridge host_permissions. */
 async function hasLocalBridgePermission() {
-  if (!isFirefoxExtensionRuntime(chrome.runtime)) return true;
   if (!chrome.permissions?.contains) return true;
   try {
     return await chrome.permissions.contains({ origins: LOCAL_BRIDGE_ORIGINS });
@@ -1196,10 +1008,6 @@ async function scanAndAutoConfigure({ autoSave = false } = {}) {
     renderAgentList(allAgents);
     renderBrowseHealth(bridgeData.browse, true);
     bridgeOnline = true;
-    ardiaBridgeOld = !Object.prototype.hasOwnProperty.call(bridgeData, "ardia");
-    currentArdiaStatus = bridgeData.ardia || null;
-    await updateProviderEnvironment({ force: true });
-    renderArdiaHealth(currentArdiaStatus, true, { oldBridge: ardiaBridgeOld });
 
     setStatus(
       ui.scanStatus,
@@ -1297,10 +1105,6 @@ async function scanAndAutoConfigure({ autoSave = false } = {}) {
       false,
     );
     bridgeOnline = false;
-    ardiaBridgeOld = false;
-    currentArdiaStatus = null;
-    renderArdiaHealth(null, false);
-    await updateProviderEnvironment({ force: true });
 
     setStatus(
       ui.scanStatus,
@@ -1540,12 +1344,10 @@ function renderBrowseHealth(browse, hasBridge) {
 
   const cliOk = Boolean(browse?.installed);
   const relayOk = Boolean(browse?.relayRunning);
-  const firefoxRuntime = isFirefoxExtensionRuntime(chrome.runtime);
-  const hasFirefoxStatus = firefoxRuntime && Boolean(browse && Object.prototype.hasOwnProperty.call(browse, "firefoxConnected"));
-  const firefoxConnected = firefoxRuntime && Boolean(browse?.firefoxConnected);
-  const extOk = Boolean(browse?.extensionConnected || firefoxConnected);
-  const firefoxTransport = firefoxRuntime ? browse?.firefoxTransport || null : null;
-  const firefoxBrowser = firefoxRuntime ? browse?.firefoxBrowser || null : null;
+  const firefoxConnected = Boolean(browse?.firefoxConnected);
+  const extOk = firefoxConnected;
+  const firefoxTransport = browse?.firefoxTransport || null;
+  const firefoxBrowser = browse?.firefoxBrowser || null;
   const configured = browse?.configuredAgents || [];
 
   setTile(
@@ -1570,7 +1372,9 @@ function renderBrowseHealth(browse, hasBridge) {
     ui.chkExtDetail,
     extOk ? "ok" : "warn",
     extOk ? "Connected" : "Not paired",
-    extOk ? browserNames || "Browser connected" : "Install the OpenCode Browse Firefox add-on and run `browse firefox --webext`",
+    extOk
+      ? firefoxBrowser?.name || browserNames || "Firefox connected"
+      : "Install the OpenCode Browse Firefox add-on and run `browse firefox --webext`",
   );
 
   if (ui.chkFirefoxBadge) {
@@ -1602,205 +1406,11 @@ function renderBrowseHealth(browse, hasBridge) {
 
   ui.configureBrowseBtn.hidden = !cliOk;
   // Auto-collapse the guide when everything is healthy; keep open when anything needs attention.
-  const firefoxOk = hasFirefoxStatus ? firefoxConnected : extOk;
-  ui.browseGuide.open = !(cliOk && relayOk && extOk && firefoxOk && configured.length > 0);
+  ui.browseGuide.open = !(cliOk && relayOk && extOk && configured.length > 0);
 }
 
 function getSavedBridgeBaseUrl() {
   return (savedBridgeUrl || settings.bridgeUrl || DEFAULTS.bridgeUrl).replace(/\/$/, "");
-}
-
-function renderArdiaHealth(ardia, hasBridge, { oldBridge = false } = {}) {
-  if (!ui.chkArdiaCliBadge || !ui.chkArdiaCtlBadge) return;
-  currentArdiaStatus = hasBridge ? ardia || null : null;
-  if (ui.ardiaProvider) ui.ardiaProvider.hidden = !shouldShowArdiaUi(insideArdia);
-  const ready = Boolean(hasBridge && !oldBridge && ardia?.status === "ready");
-  if (ui.focusArdiaTabBtn) ui.focusArdiaTabBtn.disabled = !ready || !getActiveArdiaTabId(ardia);
-
-  if (!hasBridge) {
-    bridgeOnline = false;
-    ardiaBridgeOld = false;
-    setTile(ui.chkArdiaCliBadge, ui.chkArdiaCliDetail, "warn", "Needs bridge", "Run `npm run bridge` to check");
-    setTile(ui.chkArdiaCtlBadge, ui.chkArdiaCtlDetail, "warn", "Unknown", "Start bridge to inspect Ardia CLI status");
-    if (ui.ardiaGuide) ui.ardiaGuide.open = true;
-    if (ui.ardiaSetupBox) ui.ardiaSetupBox.hidden = false;
-    if (ui.ardiaSetupLine) ui.ardiaSetupLine.textContent = ARDIA_SETUP_GUIDANCE_LINE;
-    setStatus(ui.ardiaActionStatus, "Bridge offline — start the bridge service, then Refresh Ardia status.", "info");
-    return;
-  }
-
-  bridgeOnline = true;
-  if (oldBridge) {
-    ardiaBridgeOld = true;
-    setTile(
-      ui.chkArdiaCliBadge,
-      ui.chkArdiaCliDetail,
-      "warn",
-      "Bridge old build",
-      "Restart the bridge service, then Refresh Ardia status",
-    );
-    setTile(
-      ui.chkArdiaCtlBadge,
-      ui.chkArdiaCtlDetail,
-      "warn",
-      "Not available",
-      "Old bridge build has no Ardia support",
-    );
-    if (ui.ardiaGuide) ui.ardiaGuide.open = true;
-    if (ui.ardiaSetupBox) ui.ardiaSetupBox.hidden = false;
-    if (ui.ardiaSetupLine) {
-      ui.ardiaSetupLine.textContent = `${ARDIA_OLD_BRIDGE_MESSAGE} ${ARDIA_OLD_BRIDGE_RESTART_HINT}`;
-    }
-    setStatus(ui.ardiaActionStatus, `${ARDIA_OLD_BRIDGE_MESSAGE} ${ARDIA_OLD_BRIDGE_RESTART_HINT}`, "error");
-    return;
-  }
-
-  ardiaBridgeOld = false;
-  const effective = resolveEffectiveBrowserControlProvider({
-    preference: settings.browserControlProvider,
-    insideArdia,
-    ardiaStatus: currentArdiaStatus,
-  });
-  const view = getArdiaStatusView({
-    ardia: currentArdiaStatus,
-    oldBridge: false,
-    bridgeOnline: true,
-    effectiveProvider: effective,
-  });
-  const installed = Boolean(ardia?.installed);
-  setTile(
-    ui.chkArdiaCliBadge,
-    ui.chkArdiaCliDetail,
-    installed ? "ok" : "warn",
-    installed ? "Installed" : "Not installed",
-    installed ? ardia?.executable || "ardia on PATH" : "Install Ardia or add `ardia` to PATH / ~/.local/bin",
-  );
-
-  if (view.state === "ready") {
-    const count = Number(ardia?.tabCount) || 0;
-    setTile(
-      ui.chkArdiaCtlBadge,
-      ui.chkArdiaCtlDetail,
-      "ok",
-      "Connected",
-      `${count} tab${count === 1 ? "" : "s"} via Ardia CLI`,
-    );
-  } else if (view.state === "cli-control-off") {
-    setTile(
-      ui.chkArdiaCtlBadge,
-      ui.chkArdiaCtlDetail,
-      "warn",
-      "CLI control off",
-      'Enable "Let the ardia command control Ardia" in Ardia Settings, then Refresh',
-    );
-  } else if (view.state === "not-installed") {
-    setTile(ui.chkArdiaCtlBadge, ui.chkArdiaCtlDetail, "warn", "Not available", "Install Ardia first");
-  } else if (view.state === "not-checked") {
-    setTile(
-      ui.chkArdiaCtlBadge,
-      ui.chkArdiaCtlDetail,
-      "warn",
-      "Not checked",
-      "Click Refresh Ardia status to check the CLI",
-    );
-  } else {
-    setTile(
-      ui.chkArdiaCtlBadge,
-      ui.chkArdiaCtlDetail,
-      "err",
-      "Error",
-      view.message || "Ardia CLI did not respond",
-    );
-  }
-
-  if (ui.ardiaGuide) ui.ardiaGuide.open = view.state !== "ready";
-  const showSetup = Boolean(view.showSetup);
-  if (ui.ardiaSetupBox) ui.ardiaSetupBox.hidden = !showSetup;
-  if (ui.ardiaSetupLine) {
-    ui.ardiaSetupLine.textContent = showSetup
-      ? `${view.message}${view.nextStep ? ` ${view.nextStep}` : ""}`.trim()
-      : ARDIA_SETUP_GUIDANCE_LINE;
-  }
-  const statusText = `${view.message}${view.nextStep ? ` ${view.nextStep}` : ""}`.trim();
-  setStatus(
-    ui.ardiaActionStatus,
-    statusText,
-    view.state === "ready" ? "success" : view.state === "cli-control-off" || view.state === "not-checked" ? "info" : "error",
-  );
-}
-
-async function onRefreshArdia() {
-  if (ui.refreshArdiaBtn?.disabled) return;
-  if (ui.refreshArdiaBtn) {
-    ui.refreshArdiaBtn.disabled = true;
-    ui.refreshArdiaBtn.textContent = "Refreshing…";
-  }
-  setStatus(ui.ardiaActionStatus, "Refreshing Ardia status…", "info");
-  const bridgeUrl = getSavedBridgeBaseUrl();
-  const res = await fetchBridgeJson(`${bridgeUrl}/api/ardia/status?refresh=1`, 5000);
-  if (ui.refreshArdiaBtn) {
-    ui.refreshArdiaBtn.disabled = false;
-    ui.refreshArdiaBtn.textContent = "Refresh Ardia status";
-  }
-  const outcome = classifyArdiaStatusResponse(res);
-  if (outcome.kind === "status") {
-    bridgeOnline = true;
-    ardiaBridgeOld = false;
-    currentArdiaStatus = outcome.ardia;
-    await updateProviderEnvironment({ force: true });
-    renderArdiaHealth(outcome.ardia, true, { oldBridge: false });
-    if (outcome.ardia.status === "ready") {
-      setStatus(ui.ardiaActionStatus, outcome.ardia.message || "Ardia status refreshed.", "success");
-    } else {
-      const suffix = outcome.ardia.nextStep ? ` ${outcome.ardia.nextStep}` : "";
-      setStatus(ui.ardiaActionStatus, `${outcome.ardia.message || "Ardia status refreshed."}${suffix}`.trim(), "info");
-    }
-  } else if (outcome.kind === "old-bridge") {
-    renderArdiaHealth(null, true, { oldBridge: true });
-    await updateProviderEnvironment({ force: true });
-  } else if (outcome.kind === "unauthorized") {
-    setStatus(
-      ui.ardiaActionStatus,
-      "Bridge rejected authentication (401). Paste the bridge token in Local Bridge Token and save settings.",
-      "error",
-    );
-  } else if (outcome.kind === "forbidden") {
-    setStatus(
-      ui.ardiaActionStatus,
-      `Bridge rejected this extension origin (403). Restart the bridge with BPA_ALLOWED_EXTENSION_ID=${EXTENSION_ID} set.`,
-      "error",
-    );
-  } else if (outcome.kind === "error") {
-    setStatus(ui.ardiaActionStatus, outcome.error, "error");
-  } else {
-    renderArdiaHealth(null, false);
-    await updateProviderEnvironment({ force: true });
-    setStatus(
-      ui.ardiaActionStatus,
-      "Could not reach the bridge. Start or restart the bridge service, then Refresh Ardia status.",
-      "error",
-    );
-  }
-}
-
-async function onFocusArdiaTab() {
-  const id = getActiveArdiaTabId(currentArdiaStatus);
-  if (!id || currentArdiaStatus?.status !== "ready") return;
-  if (ui.focusArdiaTabBtn) ui.focusArdiaTabBtn.disabled = true;
-  const bridgeUrl = getSavedBridgeBaseUrl();
-  const res = await fetchBridgeJson(`${bridgeUrl}/api/ardia/tabs/activate`, 5000, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tabId: id }),
-  });
-  if (res?.ok) {
-    setStatus(ui.ardiaActionStatus, "Focused the active Ardia tab.", "success");
-  } else {
-    setStatus(ui.ardiaActionStatus, res?.error || "Could not focus the Ardia tab.", "error");
-  }
-  if (ui.focusArdiaTabBtn) {
-    ui.focusArdiaTabBtn.disabled = !(currentArdiaStatus?.status === "ready" && getActiveArdiaTabId(currentArdiaStatus));
-  }
 }
 
 async function onConfigureBrowse() {
@@ -1906,9 +1516,6 @@ async function onSave(event) {
   const reasoningEffort = reasoningOptions.includes(rawReasoningEffort)
     ? rawReasoningEffort
     : DEFAULTS.reasoningEffort;
-  const browserControlProvider = normalizeBrowserControlProvider(
-    ui.browserControlProvider?.value || settings.browserControlProvider,
-  );
   const enteredBridgeToken = ui.bridgeToken?.value.trim() || "";
 
   try {
@@ -1940,7 +1547,6 @@ async function onSave(event) {
       persistChatHistory,
       conciseMode,
       reasoningEffort,
-      browserControlProvider,
     };
     await chrome.storage.sync.set({
       bridgeUrl,
@@ -1956,18 +1562,10 @@ async function onSave(event) {
       persistChatHistory,
       conciseMode,
       reasoningEffort,
-      browserControlProvider,
     });
     savedBridgeUrl = bridgeUrl;
     hydrateForm();
     setStatus(ui.status, "Settings saved.");
-    if (ui.browserControlProviderStatus) {
-      setStatus(
-        ui.browserControlProviderStatus,
-        `Saved browser control provider: ${BROWSER_CONTROL_PROVIDER_LABELS[browserControlProvider]}.`,
-        "success",
-      );
-    }
     if (enteredBridgeToken) {
       await scanAndAutoConfigure({ autoSave: false });
     }

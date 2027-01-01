@@ -5,9 +5,8 @@
  *  - default / fast-path reasoning effort bounded by each agent's allowed levels
  *  - bounded conversation history for Direct API requests and prompt context
  *  - unbounded page snapshot still wrapped in the untrusted nonce boundary
- *  - Ardia active-tab poll throttling (no per-poll forced CLI refresh)
  *  - non-blocking panel discovery (fast UI before slow /api/discover settles)
- *  - server-side wiring for cached Ardia status and bounded bridge history
+ *  - server-side wiring for bounded bridge history
  *
  * Usage: node --test scripts/test-latency.mjs
  */
@@ -25,20 +24,12 @@ import {
   DEFAULTS,
   formatTag,
   formatUserProfile,
-  isFirefoxExtensionRuntime,
   isPlaintextRemoteUrl,
   normalizeOllamaNumCtx,
   normalizeT3Url,
   sameOrigin,
   wrapUntrustedPageSnapshot,
 } from "../lib/config.js";
-import {
-  BROWSER_CONTROL_PROVIDER_LABELS,
-  buildPromptWithProviderInstruction,
-  getActiveArdiaTab,
-  matchActiveArdiaTab,
-  normalizeBrowserControlProvider,
-} from "../lib/ardia.js";
 import { runDirectChat } from "../lib/direct-llm.js";
 import {
   DEFAULT_REASONING_EFFORT,
@@ -249,7 +240,6 @@ describe("reasoning effort defaults and fast path", () => {
         persistChatHistory: { checked: true },
         conciseMode: { checked: true },
         reasoningEffort: { value: selected },
-        browserControlProvider: { value: "auto" },
         bridgeToken: { value: "" },
       };
       const chrome = {
@@ -273,8 +263,6 @@ describe("reasoning effort defaults and fast path", () => {
         confirmOriginChange: () => true,
         normalizeT3Url,
         normalizeOllamaNumCtx,
-        normalizeBrowserControlProvider,
-        BROWSER_CONTROL_PROVIDER_LABELS,
         isPlaintextRemoteUrl,
         sameOrigin,
         hydrateForm: () => {},
@@ -423,13 +411,10 @@ describe("bounded per-turn history and context", () => {
   it("prompt builder bounds branched history and page context while preserving wrappers", async () => {
     const state = {
       settings: {
-        browserControlProvider: "opencode",
         conciseMode: true,
         includePageContext: true,
         tagTemplate: DEFAULTS.tagTemplate,
       },
-      insideArdia: false,
-      ardiaStatus: null,
       attachTab: true,
       activeTab: { url: "https://example.test/page", title: "Example", tabId: 1 },
       userProfile: {},
@@ -451,16 +436,12 @@ describe("bounded per-turn history and context", () => {
       AGENT_CATALOG,
       DEFAULTS,
       getAvailableChatAgents: () => [agent],
-      getCurrentEffectiveBrowserProvider: () => "opencode",
-      shouldIncludeOpenCodeMcpHint: () => true,
       isQuickNavPrompt: () => false,
       formatTag,
       formatUserProfile,
       wrapUntrustedPageSnapshot,
-      buildPromptWithProviderInstruction,
       getBoundSessionId: () => "",
       getAgentProfile: () => "",
-      isFirefoxExtensionRuntime,
       chrome: { runtime: { sendMessage: async () => ({ ok: true, formatted: pageText }) } },
     });
 
@@ -490,177 +471,14 @@ describe("bounded per-turn history and context", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Ardia active-tab poll throttling
+// Bridge history bounds
 // ---------------------------------------------------------------------------
 
-describe("Ardia active-tab poll throttling", () => {
-  it("reuses cached status across 1 s poll ticks and refreshes only after the window", async () => {
-    const fetchCalls = [];
-    const state = { attemptedAt: 0, checkedAt: 0, status: null, inflight: null };
-    const { resolveArdiaActiveTab } = loadFunctions(BACKGROUND, ["resolveArdiaActiveTab"], {
-      readArdiaBrowserConfirmation: async () => true,
-      looksLikeArdiaTabModel: async () => true,
-      settings: { bridgeUrl: "http://127.0.0.1:4773" },
-      DEFAULTS: { bridgeUrl: "http://127.0.0.1:4773" },
-      bridgeToken: "token-abc",
-      buildBridgeHeaders: (url, token) => ({ Authorization: `Bearer ${token}` }),
-      ARDIA_ACTIVE_TAB_REFRESH_MS: readConstant(BACKGROUND, "ARDIA_ACTIVE_TAB_REFRESH_MS"),
-      ardiaActiveTabState: state,
-      AbortController,
-      setTimeout,
-      clearTimeout,
-      getActiveArdiaTab,
-      matchActiveArdiaTab,
-      fetch: async (url, options) => {
-        fetchCalls.push({ url, options });
-        return {
-          ok: true,
-          async json() {
-            return {
-              ok: true,
-              ardia: {
-                status: "ready",
-                activeTabId: "tab-abc-1",
-                tabs: [
-                  {
-                    id: "tab-abc-1",
-                    url: "https://docs.example.test/",
-                    title: "Docs",
-                    active: true,
-                  },
-                ],
-              },
-            };
-          },
-        };
-      },
-      chrome: {
-        storage: { local: { get: async () => ({}), set: async () => {} } },
-        tabs: {
-          query: async () => [
-            { id: 7, url: "https://docs.example.test/", title: "Docs" },
-            { id: 8, url: "https://other.example.test/", title: "Other" },
-          ],
-        },
-      },
-    });
-
-    const realNow = Date.now;
-    let now = 100_000;
-    Date.now = () => now;
-    try {
-      for (let tick = 0; tick < 5; tick += 1) {
-        now = 100_000 + tick * 1000;
-        const tab = await resolveArdiaActiveTab();
-        assert.equal(tab?.id, 7, `poll tick ${tick} resolves the cached active tab`);
-      }
-      assert.equal(fetchCalls.length, 1, "five 1 s polls inside the window must fetch/refresh at most once");
-      assert.match(fetchCalls[0].url, /\/api\/ardia\/status\?refresh=1$/);
-
-      now += 10_000;
-      const refreshed = await resolveArdiaActiveTab();
-      assert.equal(refreshed?.id, 7);
-      assert.equal(fetchCalls.length, 2, "poll after the refresh window refreshes once");
-      assert.equal(state.inflight, null);
-    } finally {
-      Date.now = realNow;
-    }
-  });
-
-  it("expires stored Ardia status on failed refresh and throttles retries", async () => {
-    const fetchCalls = [];
-    let fail = false;
-    const state = { attemptedAt: 0, checkedAt: 0, status: null, inflight: null };
-    const fetchImpl = async (url, options) => {
-      fetchCalls.push({ url, options });
-      if (fail) return { ok: false, status: 503, async json() { return {}; } };
-      return {
-        ok: true,
-        async json() {
-          return {
-            ok: true,
-            ardia: {
-              status: "ready",
-              activeTabId: "tab-abc-1",
-              tabs: [
-                { id: "tab-abc-1", url: "https://docs.example.test/", title: "Docs", active: true },
-              ],
-            },
-          };
-        },
-      };
-    };
-    const { resolveArdiaActiveTab } = loadFunctions(BACKGROUND, ["resolveArdiaActiveTab"], {
-      readArdiaBrowserConfirmation: async () => true,
-      looksLikeArdiaTabModel: async () => true,
-      settings: { bridgeUrl: "http://127.0.0.1:4773" },
-      DEFAULTS: { bridgeUrl: "http://127.0.0.1:4773" },
-      bridgeToken: "token-abc",
-      buildBridgeHeaders: (url, token) => ({ Authorization: `Bearer ${token}` }),
-      ARDIA_ACTIVE_TAB_REFRESH_MS: readConstant(BACKGROUND, "ARDIA_ACTIVE_TAB_REFRESH_MS"),
-      ardiaActiveTabState: state,
-      AbortController,
-      setTimeout,
-      clearTimeout,
-      getActiveArdiaTab,
-      matchActiveArdiaTab,
-      fetch: fetchImpl,
-      chrome: {
-        storage: { local: { get: async () => ({}), set: async () => {} } },
-        tabs: {
-          query: async () => [{ id: 7, url: "https://docs.example.test/", title: "Docs" }],
-        },
-      },
-    });
-
-    const realNow = Date.now;
-    let now = 100_000;
-    Date.now = () => now;
-    try {
-      assert.equal((await resolveArdiaActiveTab())?.id, 7);
-      assert.equal(fetchCalls.length, 1);
-      assert.equal(state.checkedAt, 100_000, "checkedAt is set on success");
-      assert.equal(state.attemptedAt, 100_000);
-
-      now = 111_000;
-      fail = true;
-      assert.equal(await resolveArdiaActiveTab(), null, "failed refresh expires the old readiness");
-      assert.equal(fetchCalls.length, 2);
-      assert.equal(state.status, null, "last good status is cleared on failure");
-      assert.equal(state.checkedAt, 0, "failed refresh does not stamp checkedAt");
-
-      now = 112_000;
-      assert.equal(await resolveArdiaActiveTab(), null);
-      assert.equal(fetchCalls.length, 2, "retry is throttled inside the refresh window");
-
-      now = 121_000;
-      fail = false;
-      assert.equal((await resolveArdiaActiveTab())?.id, 7, "status recovers after a successful retry");
-      assert.equal(fetchCalls.length, 3);
-      assert.equal(state.checkedAt, 121_000);
-    } finally {
-      Date.now = realNow;
-    }
-  });
-
-  it("keeps the bridge browse poll on cached Ardia status and bounds bridge history", () => {
-    assert.match(
-      SERVER,
-      /url\.pathname === "\/api\/browse\/status"[\s\S]*?ardiaDiscoverer\.peek\(\)/,
-      "browse poll must not trigger an Ardia CLI refresh on every tick",
-    );
-    assert.match(
-      SERVER,
-      /cachedArdia \? Promise\.resolve\(cachedArdia\) : ardiaDiscoverer\.status\(\)/,
-      "expired peek falls back to the SWR status path",
-    );
-    assert.match(
-      SERVER,
-      /const ardia = cachedArdia \|\| ardiaDiscoverer\.peek\(\)/,
-      "expired/stale SWR data is not returned until a fresh snapshot exists",
-    );
+describe("bridge history bounds", () => {
+  it("bounds bridge history and removes Ardia routes/discoverer", () => {
     assert.match(SERVER, /boundTurnHistory\(body\.history, TURN_CONTEXT_LIMITS\)/);
     assert.match(SERVER, /boundedHistory/);
+    assert.equal(/\bardi[a]/i.test(SERVER), false, "server must not reference Ardia");
   });
 });
 
@@ -849,9 +667,6 @@ describe("non-blocking panel discovery", () => {
       discoveredAgents: [],
       messages: [],
       browseStatus: null,
-      ardiaStatus: null,
-      ardiaBridgeStale: false,
-      ardiaNotice: "",
       ollamaDirectOnline: false,
       llamaCppDirectOnline: false,
       opencodeServeOnline: false,
@@ -869,7 +684,6 @@ describe("non-blocking panel discovery", () => {
     let resolveDiscovery;
     let renders = 0;
     let browseRenders = 0;
-    let ardiaRefreshes = 0;
     let warmups = 0;
     const { probeNativeBackends } = loadFunctions(SIDEPANEL, ["probeNativeBackends"], {
       state,
@@ -888,9 +702,6 @@ describe("non-blocking panel discovery", () => {
         browseRenders += 1;
       },
       renderMessages: () => {},
-      refreshArdiaEnvironment: async () => {
-        ardiaRefreshes += 1;
-      },
       warmupActiveAgent: () => {
         warmups += 1;
       },
@@ -934,12 +745,10 @@ describe("non-blocking panel discovery", () => {
       ok: true,
       agents: [{ id: "agy", name: "Antigravity", installed: true }],
       browse: { installed: true },
-      ardia: { status: "ready" },
     });
     assert.equal(await waitFor(() => state.backendsProbed === true), true, "discovery completes in background");
     assert.ok(state.discoveredAgents.some((agent) => agent.id === "agy"));
     assert.ok(renders >= 2, "discovery completion updates the agent UI");
-    assert.equal(ardiaRefreshes, 1, "Ardia environment refresh follows discovery without blocking fast paint");
     assert.equal(warmups, 1, "warmup runs after discovery completes");
   });
 

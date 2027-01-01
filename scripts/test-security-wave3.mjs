@@ -7,8 +7,8 @@
  *  SC-1 / L2 - screenshot capture never requests `<all_urls>` at runtime; it
  *         relies on `activeTab` and asks for at most the active tab's single
  *         origin. Static manifest invariants stay intact.
- *  I2   - the embed DNR rule is as tightly scoped as Chrome MV3 allows, and the
- *         remaining CSP-header removal is documented + regression-locked.
+ *  I2   - the embed DNR rule is as tightly scoped as Firefox MV3 allows, and
+ *         the remaining CSP-header removal is documented + regression-locked.
  *
  * The extension pages are browser-only modules (they touch `chrome.*` at import
  * time), so each test extracts the real function declarations from the shipped
@@ -31,7 +31,7 @@ const SIDEPANEL = readSource("sidepanel.js");
 const BACKGROUND = readSource("background.js");
 const MANIFEST = JSON.parse(readSource("manifest.json"));
 
-const EXT_ID = "abcdefghijklmnopabcdefghijklmnop";
+const EXT_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 
 // ---------------------------------------------------------------------------
 // Source extraction helpers
@@ -433,7 +433,7 @@ describe("SC-1/L2 screenshot capture requests only the active tab origin", () =>
   });
 
   it("requests nothing for tabs activeTab already covers", async () => {
-    for (const url of ["chrome://settings", "chrome-extension://abc/page.html", "", undefined]) {
+    for (const url of ["chrome://settings", "moz-extension://1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d/page.html", "", undefined]) {
       const { ensureScreenshotCapturePermission, requests, checked } = load({ contains: () => false });
       assert.equal(await ensureScreenshotCapturePermission(url), true, `capture allowed for ${url}`);
       assert.equal(requests.length, 0, `no runtime origin request for ${url}`);
@@ -536,7 +536,7 @@ describe("I2 embed DNR rule stays minimal and session-scoped", () => {
     return loadFunctions(BACKGROUND, ["syncEmbedDnrRules"], {
       chrome: {
         declarativeNetRequest: dnr,
-        runtime: { id: EXT_ID, getURL: (p = "") => `chrome-extension://${EXT_ID}/${p}` },
+        runtime: { id: "browse-plus-agent@meviusisback.github.io", getURL: (p = "") => `moz-extension://${EXT_ID}/${p}` },
       },
       getExtensionHost: (runtime) => new URL(runtime.getURL("")).host,
       settings,
@@ -617,9 +617,10 @@ describe("I2 embed DNR rule stays minimal and session-scoped", () => {
     assert.equal(calls.dynamic[1].addRules.length, 1);
   });
 
-  it("documents the Chrome MV3 modifyHeaders limitation next to the rule", () => {
+  it("documents the DNR modifyHeaders limitation next to the rule", () => {
     assert.match(BACKGROUND, /declarativeNetRequest\.modifyHeaders` can only `set`/);
     assert.match(BACKGROUND, /session-only/);
-    assert.match(BACKGROUND, /initiatorDomains: \[getExtensionHost\(chrome\.runtime\)/);
+    assert.match(BACKGROUND, /const extensionHost = getExtensionHost\(chrome\.runtime\)/);
+    assert.match(BACKGROUND, /initiatorDomains: \[extensionHost\]/);
   });
 });
