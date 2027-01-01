@@ -50,7 +50,7 @@ npm run bridge
 ## How it works
 
 ```
-┌──────────────────────────── Firefox 128+ ─────────────────────────────┐
+┌──────────────────────────── Firefox 140+ ─────────────────────────────┐
 │  Active tab: "Docs - API"  https://example.com/api                    │
 │         │                                                             │
 │         │ tabs.onActivated / tabs.onUpdated / windows.onFocusChanged  │
@@ -99,7 +99,7 @@ restarts and reaches both the Native Chat UI and the Embedded Web UI iframe.
 
 ## Requirements
 
-- **Firefox 128+** only. This repository targets Firefox: the manifest is Firefox MV3 with `sidebar_action`, `background.scripts`, and a Gecko extension ID. For Chromium/Vivaldi, use upstream [`meviusisback/browser-plus-agent`](https://github.com/meviusisback/browser-plus-agent), which ships the Chromium manifest.
+- **Firefox 140+** only. This repository targets Firefox: the manifest is Firefox MV3 with `sidebar_action`, `background.scripts`, and a Gecko extension ID. Firefox 140+ is required for `browser_specific_settings.gecko.data_collection_permissions` (`strict_min_version: "140.0"`), which AMO requires for new submissions. For Chromium/Vivaldi, use upstream [`meviusisback/browser-plus-agent`](https://github.com/meviusisback/browser-plus-agent), which ships the Chromium manifest.
 - **Node.js 18+** only for the local bridge (`npm run bridge`), packaging
   (`npm run package`), and the check/test scripts. Nothing is required to load the
   extension.
@@ -602,6 +602,96 @@ are git-ignored.
 
 ---
 
+## Signing & Publishing (AMO)
+
+Permanent installation in Firefox requires an add-on signed by Mozilla Add-ons
+(AMO). The repo keeps **zero npm dependencies**: run the linter and signer with
+`npx --yes`, which fetches them outside the repository and leaves
+`package.json` unchanged.
+
+### 1. Lint the package
+
+```bash
+npm run package
+npx --yes addons-linter dist/browser-plus-agent-firefox-1.0.0.xpi
+```
+
+`manifest.json` declares `browser_specific_settings.gecko.strict_min_version`
+`"140.0"` (the first desktop Firefox release supporting
+`data_collection_permissions`) and
+`browser_specific_settings.gecko.data_collection_permissions` set to
+`{"required": ["none"]}`, matching the extension's zero developer-side
+analytics/telemetry behavior. The package must report **0 errors**. Known
+non-blocking warnings are the sanitized/static `innerHTML` template assignments
+(`UNSAFE_VAR_ASSIGNMENT`), the guarded Chromium `sidePanel` fallbacks in
+`background.js` (`UNSUPPORTED_API`), and the desktop-only manifest key warning
+for Firefox for Android (`KEY_FIREFOX_ANDROID_UNSUPPORTED_BY_MIN_VERSION`).
+
+### 2. Create AMO API credentials
+
+1. Sign in to the [AMO Developer Hub](https://addons.mozilla.org/developers/).
+2. Open **Tools → Manage API Keys**
+   (<https://addons.mozilla.org/developers/addon/api/key/>) and generate a JWT
+   issuer and JWT secret.
+3. Export them in your shell for signing (never commit them or paste them into
+   the repo):
+
+   ```bash
+   export WEB_EXT_API_KEY="<JWT_ISSUER>"
+   export WEB_EXT_API_SECRET="<JWT_SECRET>"
+   ```
+
+### 3. Sign the extension
+
+Unlisted build (self-distributed, no public AMO listing):
+
+```bash
+npx --yes web-ext sign --channel=unlisted --source-dir=. --artifacts-dir=dist
+```
+
+This uploads the extension for signing and writes the signed `.xpi` into
+`dist/`. Alternatively, upload `dist/browser-plus-agent-firefox-1.0.0.xpi`
+directly in the AMO Developer Hub and download the signed `.xpi`. Use
+`--channel=listed` for a public AMO listing; Mozilla review must complete before
+that signed build is published.
+
+### 4. Install the signed `.xpi`
+
+Open `about:addons` → gear menu → **Install Add-on From File…** and select the
+signed `.xpi`. Firefox matches it to the add-on ID
+`browse-plus-agent@meviusisback.github.io`
+(`browser_specific_settings.gecko.id`).
+
+### Reviewer-ready note
+
+- **Permissions:** `cookies` is used only to temporarily adjust `t3_session*`
+  cookies (`SameSite=None; Secure`) for the user-configured Embedded Web UI
+  origin while that mode is visible, restoring the original cookie attributes
+  when the panel closes or switches modes; remote HTTPS origins require an
+  explicit opt-in setting. `declarativeNetRequestWithHostAccess` installs only
+  session-scoped (`updateSessionRules`, never persisted) frame-header rules
+  scoped to subframes initiated by this extension (`initiatorDomains`) for the
+  configured Embedded Web UI origin; `Origin` headers are never stripped and no
+  browser-wide header rules are installed. `optional_host_permissions`
+  (`http://*/*`, `https://*/*`, `<all_urls>`) are requested on demand via
+  `chrome.permissions.request` when the user configures a custom endpoint or
+  opts into page snapshots/browser tools. Default hosts cover the local bridge
+  (`http://127.0.0.1:4773`) and loopback `localhost` services (Ollama,
+  llama.cpp, OpenCode Serve, T3 Code) plus direct LLM/search endpoints the user
+  selects.
+- **Data handling:** zero developer-side analytics, telemetry, tracking, or ad
+  endpoints; `data_collection_permissions.required` is `["none"]`. Network
+  requests are user-triggered or user-configured only: the local bridge on
+  `127.0.0.1:4773`, local Ollama/llama.cpp/OpenCode/T3 endpoints, or Direct API
+  LLM/search providers the user enables with their own keys (OpenAI, Anthropic,
+  Gemini, Brave Search, Tavily, DuckDuckGo, custom OpenAI-compatible or
+  SearXNG). Active tab title/URL context is attached locally to prompts; Live
+  Page Snapshot (`+Page`) and Personal Details (`+Profile`) are opt-in and
+  explicitly per-message. API keys and the bridge token stay in local extension
+  storage, never synced. Chat history is ephemeral by default.
+
+---
+
 ## Development
 
 - **Load/reload**: after editing, click **Reload** on the extension card in
@@ -647,7 +737,7 @@ are git-ignored.
 └── scripts/
     ├── make-icons.mjs       Dependency-free PNG icon generator
     ├── package.mjs          Dependency-free Firefox .xpi release builder
-    ├── check.mjs            Syntax and reference checks
+    ├── check.mjs            Syntax and reference checks (incl. AMO manifest invariants)
     ├── test.mjs             node:test regression tests
     └── lib/crc32.mjs        Shared CRC32 for PNG and ZIP
 ```
@@ -658,7 +748,7 @@ are git-ignored.
 
 | Permission | Why |
 | --- | --- |
-| `sidebar_action` (manifest, no permission) | Host the Native Chat and Embedded Web UI inside Firefox's sidebar (`browser.sidebarAction.toggle/open`). This Firefox build targets Firefox 128+; Chromium's `sidePanel` manifest/permission lives in upstream `meviusisback/browser-plus-agent`. |
+| `sidebar_action` (manifest, no permission) | Host the Native Chat and Embedded Web UI inside Firefox's sidebar (`browser.sidebarAction.toggle/open`). This Firefox build targets Firefox 140+; Chromium's `sidePanel` manifest/permission lives in upstream `meviusisback/browser-plus-agent`. |
 | `tabs` / `activeTab` | Read the active tab's title and URL, focus agent-opened tabs, inspect the active tab when opted in, and navigate tabs when confirmed by the user. |
 | `storage` | Store preferences (`chrome.storage.sync`), secrets/profile (`chrome.storage.local`; Chromium pins `TRUSTED_CONTEXTS`, Gecko relies on zero static `content_scripts` + per-origin embed registration because `setAccessLevel` is Chromium-only), and ephemeral chat/run state (`chrome.storage.session`). |
 | `alarms` | Fallback timer to restore T3 embed session cookies and periodically purge expired 24-hour chat history. |
@@ -724,7 +814,7 @@ registered as `opencode-browse`, and OpenCode was restarted after the config
 change. Try asking explicitly: "Use the [Active Tab] URL as context."
 
 **Sidebar does not open**
-Requires Firefox 128+. Make sure the extension is pinned and click its toolbar
+Requires Firefox 140+. Make sure the extension is pinned and click its toolbar
 icon (`browser.sidebarAction.toggle()` runs synchronously in the click handler);
 `Alt+I` calls `browser.sidebarAction.open()` synchronously before any await so
 Firefox preserves the user gesture. On Chromium the same file falls back to
